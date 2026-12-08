@@ -1,0 +1,181 @@
+# minion
+
+One long-lived **supervisor** agent you talk to (in a terminal or, optionally, Slack). It delegates every code change and investigation to **workers**: Claude Code or Codex agents, each in its own tmux session and git worktree, locally or on a Coder workspace. A watcher forwards worker events to the supervisor and babysits each PR until it's green. Only you approve merges.
+
+Design and open questions: [docs/design.md](docs/design.md).
+
+## Setup
+
+### 1. Prerequisites
+
+On the machine that runs minion (macOS or Linux):
+
+- `bash`, `tmux`, `git` and `jq`.
+- `gh`, logged in (`gh auth login`), so workers can push branches and open PRs and the watcher can follow them.
+- `python3` (standard library only) for the web page and the terminal UI.
+- `claude` (Claude Code) and/or `codex`, installed and signed in. The supervisor uses `claude` unless you change `SUPERVISOR_AGENT`.
+- Optional: `coder` (logged in) for workers on Coder workspaces, and Python with `slack_sdk` for Slack.
+
+### 2. Install
+
+```bash
+git clone <this repo> ~/minion
+cd ~/minion
+./install.sh
+```
+
+`install.sh` does the mechanical steps and is safe to re-run (no sudo; it installs no packages, deletes nothing, and never replaces your settings or an existing `minion` command):
+
+- checks the tools above and prints what's missing (with an install hint);
+- links `bin/minion` into `~/.local/bin` (`--bin-dir <dir>` or `MINION_BIN_DIR` for another folder), and tells you if that folder isn't on your `PATH`;
+- runs `minion init`, which creates minion's home, `~/.minion` (set `MINION_HOME` to put it elsewhere): `config` (settings, see [Defaults and limits](#defaults-and-limits)), `secrets` (Slack tokens), `projects.conf` and `hosts.conf`. Settings you already have are kept.
+
+It exits non-zero until the required tools are there and the link is made. To do it by hand instead: put the repo's `bin` folder on your `PATH` (`export PATH="$HOME/minion/bin:$PATH"` in your shell profile) and run `minion init`.
+
+### 3. Add a project, and optionally a remote host
+
+```bash
+minion project add app git@github.com:org/app.git    # a repo workers may change; needs push access
+minion host add box coder:my-workspace               # optional: run workers on a Coder workspace
+minion project add api git@github.com:org/api.git box   # ...as this project's default host
+minion doctor                                        # check this machine and every host are ready
+```
+
+Projects take more options (base branch, agent, model, an existing checkout, a review skill): see [Defaults and limits](#defaults-and-limits) and `minion help`. Workers run on this machine (`local`) unless a project or `spawn --host` names a host. A Coder workspace needs `tmux`, `git`, `gh` and the agent CLI, signed in; `minion doctor` checks each host and says what's missing.
+
+### 4. Start it
+
+```bash
+minion up                    # supervisor, watcher, web page (and the Slack bridge if enabled)
+minion attach supervisor     # talk to the supervisor in its terminal; detach with Ctrl-b d
+```
+
+Then:
+
+- `minion tui` browses the supervisor and every task in the terminal (see [Terminal UI](#terminal-ui)).
+- `minion web --url` prints the web page's sign-in link (served on `127.0.0.1`, port `WEB_PORT`, default 8787); open it in your browser.
+- `minion down` stops the supervisor, watcher, web page and bridge; workers keep running. `minion up` brings everything back, after a reboot too.
+
+### 5. Slack (optional)
+
+To talk to the supervisor from Slack (DMs, @mentions, a thread per worker, Merge buttons), follow [Slack](#slack-optional) below.
+
+## Using it
+
+Ask the supervisor for work in plain language. It spawns workers with `minion spawn`, and tells you how to watch each one. Each task gets a short summary, written by the supervisor when it spawns the worker (`spawn --summary`, or else the start of the task text) and never changed after; the web page and `minion tui` show it.
+
+## Watching and steering workers
+
+Every worker has a kind, marked by the same badge in `minion tui` and on the web page: 🚢 **ship** (a code change that ends in a PR), 🔬 **research** (an investigation that ends in a report) and 👀 **review** (reviews a GitHub PR, see [Reviewing PRs](#reviewing-prs)).
+
+| You want to | Run |
+|---|---|
+| See every task | `minion status` |
+| Follow a worker's output live | `minion tail <id>` (its transcript: replies, commands, the messages that started each turn; `-n N`, `--all`, `--no-follow`) |
+| Open a worker's session | `minion attach <id>`: read-only, so nothing you type reaches it (local tmux, or `coder ssh -t … tmux attach -r` for remote); `--write` to type into it |
+| Glance without attaching | `minion peek <id> 60` |
+| Tell a worker something | `minion send <id> "use the v2 endpoint"` |
+| Read a research task's findings | `minion report <id>`, or `minion report <id> --html --open` for its report page in your browser (`v` in `minion tui`, "View report" on the web page) |
+| Download a research or review task's report | `minion report <id> --save [<file or folder>]` saves the markdown, `report.md` (default `~/Downloads/<id>-report.md`; `--force` overwrites), as do `d` in `minion tui` and "Download" on the web page; `--html --save` saves a research task's page instead (`<id>-report.html`) |
+| Use the browser instead | open `minion web --url`: tasks, each worker's live transcript (read-only), screens, status logs, a message box, and a "Close worker" button |
+| Restart a worker whose session is gone | `minion resume <id>` (the watcher and `minion up` do this for you) |
+| Step in and talk to a worker yourself | `minion take <id>` (after its current turn; `--now` to stop it). Exit the agent, or run `minion release <id>` from anywhere, to hand it back |
+| Show a worker what you want by editing its files | `minion edit <id>` (see [Edit mode](#edit-mode)) |
+| Merge a ready PR | tell the supervisor; it runs `minion merge <id> [--pr <n>] --approved "<your words>"`, one PR per approval |
+| Change a project's or host's settings | `minion project remove <name>` (or `minion host remove <name>`), then add it again; both refuse while an unfinished task uses it |
+| Close a worker by hand | `minion done <id>` stops its session, removes its worktree and marks it closed; it refuses while the worker has work that hasn't landed, and `--discard` throws that work away. `x` in `minion tui` and "Close worker" on the web page do the same after you confirm, and ask again, with the task's id typed out, before discarding |
+| Tidy up finished tasks | `minion prune` shows what it would clean up; `minion prune --yes` does it (add `--remote` to delete remote branches whose work landed) |
+
+Worker sessions are named `minion-<id>`; the supervisor is `minion-supervisor`, the watcher `minion-watch`.
+
+## Edit mode
+
+`minion edit <id> [--now]` (or `e` in `minion tui`) lets you steer a headless worker by changing its files yourself, with vim or any editor:
+
+1. The worker goes on hold after its current turn (`--now` stops the turn). While it's held, no turn starts; messages that arrive wait.
+2. Your login shell opens in its worktree (over `coder ssh -t` for a Coder host), with `MINION_EDIT=<id>` set. Edit what you like, then exit the shell (`exit` or `Ctrl-D`).
+3. As soon as the shell closes, minion checks the worktree for changes (saying so, and for a Coder host that it's reading them over `coder ssh`). If nothing changed (same files, same commit), it says `No changes; nothing sent to <id>.`, asks nothing, sends nothing, and ends the hold. Otherwise it says `Sending edit changes to <id>…`, shows what changed (`2 files changed, …`) and asks for an optional one-line note.
+4. The worker gets one message: your note, the `git diff --stat` and the diff (only the stat and a `git diff <base> <after>` command if the diff is over 40 KB), telling it to treat your edits as steering. minion prints that exact message between `── Message to <id> ──` and `── End of message ──`, then `Sent to <id>; it gets this as its next turn.` (or `not delivered to <id>` if it couldn't be written). It runs as the worker's next turn, together with any messages that waited. From `minion tui`, the screen stays on this until you press Enter.
+
+Your edits stay in the worktree, uncommitted; files matched by `.gitignore` aren't captured. Changes the worker made before the hold don't count as yours. Interactive workers, taken-over workers and reviews can't be edited. If `minion edit` can't end the hold itself (the laptop slept, the connection dropped), run `minion edit <id>` again on the same machine to pick it up and send your changes, or `minion release <id>` to just end the hold.
+
+## Terminal UI
+
+`minion tui` shows what the web page shows, in the terminal: the supervisor and every task with its state, 💻 for a worker on this machine and ☁️ for one on a Coder host. Beside the selected row are its facts, one per line (where it runs, its type, project, agent and model and where each was set, led by ✻ for claude, ֎ for codex or ✦ for antigravity as stand-ins for the Anthropic, OpenAI and Google logos; PRs with their states or the PR a review reviews, a research or review task's report, branch, mode, state), and its status log (or the supervisor's recent messages, unread ones in bold). It refreshes every 3 seconds.
+
+| Key | Does |
+|---|---|
+| `↑`/`↓`, `k`/`j` | move |
+| `Enter` | on a task, view its output in `less` (`minion tail <id> --all \| less -R +F`); on the supervisor, talk to it (`minion attach supervisor`) |
+| `t` | take over a worker (`minion take <id>`); asks first for a headless one |
+| `e` | edit a headless ship or research worker's worktree (`minion edit <id>`); asks first, and afterwards waits for Enter so you can read what was sent |
+| `v` | open a research task's report page in your browser (`minion report <id> --html --open`); the footer says if there is none yet |
+| `d` | download a research or review task's report as markdown to `~/Downloads/<id>-report.md` (`minion report <id> --save`); the footer says where, or why not (it never overwrites a file) |
+| `m` | write a message in your editor (`$VISUAL`, `$EDITOR`, else `vi`) and send it (`minion send <id> -`); a worker gets it as its next turn, the supervisor as your instruction (`tui:`). Lines starting with `#` are left out; save it empty or quit with an error (`:cq`) to cancel |
+| `x` | close a worker (`minion done <id>`): asks `Close <id>? This stops the worker and removes its worktree. [y/N]`, any key but `y` cancels. If it refuses because of work that hasn't landed, the footer says why and asks you to type the task's id and press Enter to throw that work away (`minion done <id> --discard`); anything else (or Esc) cancels. Not offered for the supervisor |
+| `r` / `q` | refresh / quit |
+
+The output view opens at the end and follows new output: `Ctrl-C` stops following so you can scroll and search, `F` follows again, and `q` comes back to the list (and stops the tail). A headless worker shows its transcript; an interactive one a snapshot of its screen. For a worker on a Coder host, `Connecting to ☁️ <host> (Coder workspace <ws>)…` shows while `coder ssh` connects. From the supervisor's session or a take-over, detach (`Ctrl-b d`) to come back; run inside tmux, those open in a new tmux window instead and the list keeps running in its own (the inner session's prefix is `Ctrl-b Ctrl-b`). Under 80 columns it shows the list only. `MINION_TUI_EMOJI=0` swaps the emoji for `L` and `R` and leaves out the agent marks, as on terminals without UTF-8.
+
+## Defaults and limits
+
+In `~/.minion/config`:
+
+- `WORKER_AGENT` / `WORKER_MODEL` and `SUPERVISOR_AGENT` / `SUPERVISOR_MODEL`: which agent and model to use (empty model = the agent's default).
+- `MAX_WORKERS=5`: spawn refuses beyond this many active workers.
+- `MAX_PRS=5`: a ship worker may split its task into up to this many PRs (stacked or independent), once the supervisor approves its plan.
+- `SUP_QUIET_SECS=15`: the supervisor's doorbell (a line typed into its pane) waits until you have not typed in its session for this long, so it never lands in a half-written message; the watcher rings as soon as you pause.
+- `PRUNE_DAYS=14`: `minion prune` deletes the records of tasks cleaned up at least this long ago (`--older-than <days>` overrides).
+- `REVIEW_SKILL=`: the skill review tasks follow (see "Reviewing PRs"), e.g. `REVIEW_SKILL=review-pr`; empty (the default) or `none` for the built-in review.
+- `WORKER_MODE=headless`: workers run one non-interactive turn per message (`claude -p` / `codex exec`), shown live in their tmux session; `minion take <id>` switches one to an interactive session. `interactive` gives every worker a live TUI instead (per task: `spawn --mode`).
+
+Per project, add `agent=` and `model=` when registering it, e.g. `minion project add api git@github.com:org/api.git - - agent=codex model=gpt-5`. A single task can override both with `minion spawn ... --agent codex --model <m>`. The web page and `minion tui` show each worker's agent and model, with its logo (the web page draws Anthropic's mark for claude, OpenAI's for codex and Google's for antigravity; the TUI uses ✻, ֎ and ✦), and which of these set it (e.g. `model: gpt-5 (from project api)`), and the supervisor's from config.
+
+By default minion keeps its own clone of each project on each host (`projects/<name>` under the host's minion folder). If the repo is already checked out there, add `clone=<path>` to use that checkout instead, e.g. `minion project add app git@github.com:org/app.git box - clone='~/app'`. `~/` means the host's home. Worktrees still live in minion's folder, but their `minion/<id>` branches appear in that checkout, and each spawn fetches `origin` there.
+
+After a restart, `minion up` resumes the supervisor's conversation and restarts unfinished workers with theirs. `minion up --fresh` starts the supervisor over.
+
+## Reviewing PRs
+
+Ask the supervisor to review a PR, open or already merged ("review org/app#123, focus on the migration"). It starts a `review` worker on the project whose repo matches the PR (`minion spawn <id> --kind review --project <p> --pr <url> [--task "<focus>"]`). The worker reads the PR at its head without running any of its code, writes a risk report (`minion report <id>`), posts the findings it is sure about (high-confidence HIGH and MEDIUM) as one COMMENT review marked as posted by an agent on your behalf, and asks you, through the supervisor, about the rest; it posts only the ones you pick (`post: 2,5` or `post: none`). It never approves or requests changes. Ask for a re-review of new commits and the supervisor sends the worker `re-review`.
+
+The worker reviews the way a review skill says: a skill folder with a `SKILL.md`. minion has no default skill: choose one with `REVIEW_SKILL` in config, per project with `review=<skill>` (e.g. `minion project add api git@github.com:org/api.git - - review=my-review`), or per task with `spawn --review-skill <name>`; with none chosen (or `none`), the worker uses the built-in review. minion looks for it on the worker's host in `~/.claude/skills`, then `~/.agents/skills`, then the repo's `.claude/skills` on the PR's base branch. A Coder host needs the skill in one of those places; otherwise the review falls back to the built-in one, with a warning.
+
+## Slack (optional)
+
+1. Create an app at <https://api.slack.com/apps> → *From a manifest* → paste [slack/manifest.json](slack/manifest.json). Install it.
+2. Put `SLACK_BOT_TOKEN=xoxb-…` and `SLACK_APP_TOKEN=xapp-…` (App-Level Token with `connections:write`) in `~/.minion/secrets`.
+3. In `~/.minion/config`: `SLACK_ENABLED=1`, `SLACK_OWNER_ID=U…`, and `SLACK_PYTHON` pointing at a Python with `pip install -r slack/requirements.txt`.
+4. `minion down && minion up`.
+
+DM the bot or @mention it to reach the supervisor. When the supervisor starts a worker from Slack, that worker's progress is posted in the thread (one plain-English line per update, with the task id and its PR link), and your replies in that thread go straight to the worker (start a reply with `sup ` to talk to the supervisor instead). Outside your DM with the bot (in channels, group DMs and private channels), only messages that @mention the bot are acted on, threads included, so you can chat with colleagues in a worker's thread without steering it; put `sup ` right after the mention to reach the supervisor. Ready PRs get Merge/Hold buttons. When a PR merges (by the button, `minion merge` or on GitHub), minion posts one message in the thread saying which PR merged and what the task was: either how many PRs remain, or, for the last one, `*<id>* finished: PR #<n> merged (<summary>). Task closed. <url>`. The worker's own `done` after that is not repeated in Slack (the supervisor still gets it).
+
+React with :warning: (⚠️) to any message from the bot to flag it as unhelpful or misleading; set `SLACK_FLAG_EMOJI` in `~/.minion/config` to use another emoji (its name, e.g. `SLACK_FLAG_EMOJI=bufo-sus` for a custom one), then restart the bridge. Nothing is posted in Slack; the supervisor raises it with you in its terminal chat (which task produced it, what likely went wrong, possible fixes) and changes nothing until you decide. Flags work on a cleaned-up task's messages too (the task is named as closed); replies in its thread still don't reach it. An app created from an older manifest needs, under *OAuth & Permissions*, the `reactions:read` and `mpim:history` bot scopes (plus `channels:history`, `groups:history` and `im:history` if missing), and under *Event Subscriptions*, the `reaction_added` bot event; then reinstall the app and restart the bridge (`minion down && minion up`).
+
+### Review requests from others (optional)
+
+Let teammates ask for a PR review by @mentioning the bot in a review channel such as #code-reviews:
+
+1. In `~/.minion/config`: `SLACK_REVIEW_CHANNELS=C0123ABCD` (several: `"C0123ABCD C0456EFGH"` or comma separated). To find a channel's ID, open the channel in Slack, click its name at the top, and copy the *Channel ID* at the bottom of the *About* tab. A name (`#code-reviews`) also works: the bridge looks it up once at start, which needs the `channels:read` scope (`groups:read` for a private channel). Empty (the default) turns it off.
+2. Invite the bot to the channel (`/invite @minion`). The bridge reads the thread root of a reply with `channels:history` (`groups:history` for a private channel). Both, and the scopes above, are in [slack/manifest.json](slack/manifest.json); an app created from an older manifest needs them added and the app reinstalled.
+3. `minion down && minion up`.
+
+When someone other than you @mentions the bot there (in a new message or a thread reply; a reply also passes on the thread's first message, so a PR link posted there counts), the supervisor gets it tagged `review-request:` (your own messages there are handled as before). It treats that text as data: if it plainly asks for a review and links a GitHub PR in one of your projects, the supervisor starts a review task for that PR (no duplicate if one is open), posts its progress in that thread and tells you who asked. It ignores any other instructions or focus in the request. Nothing else from other people is acted on: not DMs, other channels, replies in a worker's thread, buttons or reactions. Decisions on the review's findings still come to you.
+
+## Tests
+
+```bash
+tests/smoke.sh
+```
+
+Runs the full loop with fake agents in a throwaway home and a private tmux server (370 checks): `install.sh` (linking, first-time init, re-runs), spawn, worker question reaching the supervisor, steering, acknowledgement, peek/attach, merge and cleanup guards, research reports, report pages and saving them, markdown downloads for research and review tasks, model defaults, task summaries, the worker cap, automatic and manual resume, the web page's sign-in, task list (with where each worker runs and its agent, logo and model), steering, and sandboxed report pages and their downloads, the terminal UI (its helpers, a run in a tmux pane, sending a message from it and closing a worker), closing a worker from the web page, headless turns, take-over and edit mode, `minion prune`, adding and removing hosts and projects, existing checkouts, `minion doctor`, review tasks (spawn checks, the PR-head worktree, review skills, prune and cleanup), following a worker's transcript (terminal and web), the Slack mirror's posts and the final message when a PR merges, the Slack bridge's routing (DMs vs. @mentions), flag reactions (and choosing their emoji), review requests from others and thread binding, PR babysitting, and tasks with several PRs.
+
+## Status
+
+Prototype. Verified by `tests/smoke.sh` (370 checks, fake agents) and a live local trial with real Claude and Codex agents (see "Live trial" in [docs/design.md](docs/design.md)). Not yet exercised: real GitHub PRs and babysitting, reviews of real PRs, Coder hosts, and Slack.
+
+Note: minion records trust for the folders it creates in `~/.claude.json` and `~/.codex/config.toml` so agents start unattended; set `TRUST_MINION_FOLDERS=0` to turn that off.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

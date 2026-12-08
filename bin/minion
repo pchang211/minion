@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# minion: one supervisor agent, many workers, optional Slack. See docs/design.md.
+set -u
+
+MINION_ROOT=$(cd "$(dirname "$(readlink "$0" 2>/dev/null || echo "$0")")/.." 2>/dev/null && pwd)
+[ -f "$MINION_ROOT/lib/common.sh" ] || MINION_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export MINION_ROOT
+
+for f in common host agent inbox prs task watch prune doctor slack; do
+  # shellcheck disable=SC1090
+  . "$MINION_ROOT/lib/$f.sh"
+done
+minion_load_config
+export MINION_HOME
+
+usage() {
+  cat <<'EOF'
+minion - a supervisor agent that delegates software work to workers
+
+Setup
+  minion init                         create MINION_HOME (default ~/.minion)
+  minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>|none]
+                                      clone=: add worktrees from an existing checkout on the host (e.g. clone=~/app)
+                                      review=: the review skill for review tasks (default REVIEW_SKILL; none = built-in)
+  minion project remove <name>        (refuses while an unfinished task uses it)
+  minion host add <name> coder:<workspace>
+  minion host remove <name>           (refuses while a project or unfinished task uses it)
+  minion projects | hosts
+  minion doctor [<host>...]           check this machine and each host (default: all) are ready
+  minion up [--fresh]                 start supervisor (resuming its conversation unless --fresh),
+                                      watcher, web page and Slack bridge; restart dead workers
+  minion down                         stop supervisor, watcher, web, bridge (workers keep running)
+  minion web [--url]                  run the local web page (or print its sign-in URL)
+
+Supervisor commands
+  minion inbox                        print and acknowledge new supervisor messages
+  minion spawn <id> --kind ship|research|review --project <p> --task <text>|--task-file <f>
+               [--host <h>] [--agent claude|codex] [--model <m>] [--mode headless|interactive] [--base <branch>]
+               [--summary <text>] [--pr <url>] [--review-skill <name>|none]
+                                      review: reviews an open or merged GitHub PR (--pr; --task is optional)
+                                      --summary: 2-3 sentences the UIs show, set once (default: the
+                                      start of the task text)
+  minion status [<id>|supervisor|--json]
+                                      list tasks, or one task's record (supervisor: its agent and model)
+  minion resume <id> [--fresh]        restart a worker whose session is gone
+  minion send <id|supervisor> <text>  steer a worker (or message the supervisor); "-" reads stdin
+  minion peek <id|supervisor> [n]     last n lines of a session's screen
+  minion tui                          browse tasks in the terminal; view a worker's output, take it over, edit it
+  minion attach <id|supervisor|watch> [--write] [--print]
+                                      workers open read-only; --write to type into one
+  minion tail <id> [-n N|--all] [--no-follow] [--json]
+                                      follow a worker's output (its transcript, or its screen)
+  minion take <id> [--now] [--print]  take over a headless worker in an interactive session
+  minion release <id>                 hand a taken-over worker back to headless mode (or end a stuck edit hold)
+  minion edit <id> [--now]            hold a headless worker, open a shell in its worktree; on exit send
+                                      your changes and an optional note
+  minion report <id> [--html [--open]] [--save [<path>] [--force]]
+                                      a research or review task's report (report.md); --html fetches a research task's
+                                      report page, the same report as HTML, and prints its path, --open
+                                      opens it in your browser; --save downloads report.md (or the page
+                                      with --html) to <path>, a file or folder (default
+                                      ~/Downloads/<id>-report.md|.html), and prints where; --force
+                                      overwrites an existing file
+  minion merge <id> [--pr <n>] --approved "<user's words>"   one PR per approval
+  minion done <id> [--discard]        clean up a finished task
+  minion prune [--yes] [--remote] [--older-than <days>]
+                                      clean up finished tasks, their branches and old records
+                                      (dry run unless --yes; --remote also deletes landed remote branches)
+  minion slack reply|post|thread|ask-merge ...
+
+Internal
+  minion watch [--once]               the watcher loop
+EOF
+}
+
+cmd_init() {
+  mkdir -p "$TASKS_DIR" "$SUP_DIR/inbox/handled" "$STATE_DIR" "$LOCAL_HOST_ROOT"
+  [ -f "$MINION_HOME/config" ] || cat > "$MINION_HOME/config" <<'EOF'
+# minion settings (shell syntax)
+SUPERVISOR_AGENT=claude      # claude | codex
+SUPERVISOR_MODEL=            # empty = the agent's default
+WORKER_AGENT=claude          # default for spawn; projects and `spawn --agent` override it
+WORKER_MODEL=                # default model for WORKER_AGENT; projects and `spawn --model` override it
+MAX_WORKERS=5                # spawn refuses beyond this many active workers
+MAX_PRS=5                    # PRs one ship task may split into (stacked or independent)
+WORKER_MODE=headless         # headless (one-shot turns; take over with `minion take`) or interactive
+REVIEW_SKILL=                # skill review tasks follow (a folder with SKILL.md); empty or none = built-in review; projects (review=) and `spawn --review-skill` override it
+TRUST_MINION_FOLDERS=1       # mark folders minion creates as trusted in claude/codex config
+AGENT_VIM=0                  # 1 keeps vim keybindings in agent sessions (doorbells assume insert mode)
+CLAUDE_FLAGS="--permission-mode auto"   # model-reviewed approvals; "--dangerously-skip-permissions" for full bypass
+CODEX_FLAGS="--dangerously-bypass-approvals-and-sandbox"
+POLL_SECS=15                 # watcher round
+BABYSIT_SECS=120             # how often each open PR is checked
+RERING_SECS=120              # re-ring an unacknowledged message after this long
+RERING_MAX=3
+SUP_QUIET_SECS=15            # hold the supervisor's doorbell until you have not typed there for this long
+STALE_SECS=1200              # flag a "working" worker whose screen is frozen this long
+MERGE_FLAGS="--squash"
+SLACK_ENABLED=0              # 1 to start slack/bridge.py with `minion up`
+SLACK_OWNER_ID=              # your Slack member id (U...)
+SLACK_FLAG_EMOJI=warning     # your reaction on a bot message that flags it to the supervisor as unhelpful (name, no colons)
+SLACK_REVIEW_CHANNELS=       # channel ids (or #names) where anyone may @mention the bot to request a PR review; empty = off
+SLACK_PYTHON=python3         # interpreter with slack_sdk installed
+WEB_ENABLED=1                # 1 to start the local web page with `minion up`
+WEB_PORT=8787                # served on 127.0.0.1 only
+EOF
+  [ -f "$MINION_HOME/secrets" ] || { printf '# SLACK_BOT_TOKEN=xoxb-...\n# SLACK_APP_TOKEN=xapp-...\n' > "$MINION_HOME/secrets"; chmod 600 "$MINION_HOME/secrets"; }
+  [ -f "$MINION_HOME/projects.conf" ] || printf '# <name> <git url> [default host|-] [base branch|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>]\n' > "$MINION_HOME/projects.conf"
+  [ -f "$MINION_HOME/hosts.conf" ] || printf '# <name> coder:<workspace>   ("local" is built in)\n' > "$MINION_HOME/hosts.conf"
+  # The supervisor works in $SUP_DIR, not MINION_HOME: local worktrees live under
+  # MINION_HOME/host, and agents load instruction files from parent folders.
+  cp "$MINION_ROOT/templates/AGENTS.supervisor.md" "$SUP_DIR/AGENTS.md"
+  [ -f "$SUP_DIR/CLAUDE.md" ] || printf '@AGENTS.md\n' > "$SUP_DIR/CLAUDE.md"
+  [ -f "$SUP_DIR/notes.md" ] || printf '# Notes\n\nUser preferences and lessons, one dated line each.\n' > "$SUP_DIR/notes.md"
+  echo "minion home ready: $MINION_HOME"
+}
+
+# A path under this machine's home is stored as ~/..., so it means the same place
+# on a remote host (your shell may already have expanded clone=~/x).
+home_tilde() { case "$1" in "$HOME") echo "~" ;; "$HOME"/*) echo "~/${1#"$HOME"/}" ;; *) echo "$1" ;; esac; }
+
+cmd_project() {
+  local usage="usage: minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<name>] [clone=<existing checkout>] [review=<skill>|none]"
+  [ "${1:-}" = remove ] && { shift; cmd_project_remove "$@"; return; }
+  [ "${1:-}" = add ] || die "$usage | minion project remove <name>"
+  valid_id "${2:-}" && [ -n "${3:-}" ] || die "$usage"
+  conf_lookup "$MINION_HOME/projects.conf" "$2" >/dev/null && die "project $2 already exists"
+  local name=$2 url=$3 tok pos='' opts=''
+  shift 3
+  for tok in "$@"; do
+    case "$tok" in
+      agent=*) agent_valid "${tok#agent=}" || die "unknown agent in $tok"; opts="$opts $tok" ;;
+      model=*) opts="$opts $tok" ;;
+      clone=?*) opts="$opts clone=$(home_tilde "${tok#clone=}")" ;;
+      review=?*) [ "${tok#review=}" = none ] || valid_skill_name "${tok#review=}" || die "bad review skill name ${tok#review=}"; opts="$opts $tok" ;;
+      *=*) die "unknown project option $tok" ;;
+      *) pos="$pos $tok" ;;
+    esac
+  done
+  # shellcheck disable=SC2086
+  set -- $pos
+  [ -n "${1:-}" ] && [ "$1" != local ] && [ "$1" != - ] && host_transport "$1" >/dev/null
+  printf '%s %s %s %s%s\n' "$name" "$url" "${1:--}" "${2:--}" "$opts" >> "$MINION_HOME/projects.conf"
+  echo "added project $name"
+}
+
+cmd_host() {
+  [ "${1:-}" = remove ] && { shift; cmd_host_remove "$@"; return; }
+  [ "${1:-}" = add ] || die "usage: minion host add <name> coder:<workspace> | minion host remove <name>"
+  valid_id "${2:-}" || die "usage: minion host add <name> coder:<workspace>"
+  case "${3:-}" in coder:?*) ;; *) die "transport must be coder:<workspace>" ;; esac
+  conf_lookup "$MINION_HOME/hosts.conf" "$2" >/dev/null && die "host $2 already exists"
+  printf '%s %s\n' "$2" "$3" >> "$MINION_HOME/hosts.conf"
+  echo "added host $2"
+}
+
+# Refuses while an unfinished task belongs to the project. Leaves files alone:
+# minion's own clone on each host stays (spawn reuses it if the project is re-added),
+# and cleaned-up tasks keep their records (they record the checkout they used).
+cmd_project_remove() {  # <name>
+  local name=${1:-} id users=''
+  [ -n "$name" ] || die "usage: minion project remove <name>"
+  conf_lookup "$MINION_HOME/projects.conf" "$name" >/dev/null || die "no project $name (minion projects)"
+  for id in $(task_ids); do
+    [ "$(meta_get "$id" project)" = "$name" ] && [ "$(meta_get "$id" archived)" != 1 ] && users="$users $id"
+  done
+  [ -z "$users" ] || die "tasks still on project $name:$users. Finish and clean them up first (minion done / minion prune)."
+  awk -v n="$name" '$0 ~ /^#/ || $1 != n' "$MINION_HOME/projects.conf" > "$MINION_HOME/projects.conf.tmp" \
+    && mv "$MINION_HOME/projects.conf.tmp" "$MINION_HOME/projects.conf"
+  echo "removed project $name"
+}
+
+# Refuses while a project defaults to the host or a task still has a worktree
+# there; cleaned-up tasks keep their records here, but their files on the host are
+# left alone (prune skips hosts that are no longer registered).
+cmd_host_remove() {  # <name>
+  local name=${1:-} id users='' projs
+  [ -n "$name" ] || die "usage: minion host remove <name>"
+  [ "$name" = local ] && die "local is built in and cannot be removed"
+  conf_lookup "$MINION_HOME/hosts.conf" "$name" >/dev/null || die "no host $name (minion hosts)"
+  projs=$(awk -v n="$name" '$0 !~ /^#/ && NF >= 3 && $3 == n { print $1 }' "$MINION_HOME/projects.conf" 2>/dev/null | tr '\n' ' ')
+  [ -z "$projs" ] || die "host $name is the default host of project(s): ${projs% }. Remove and re-add them with another host first (minion project remove)."
+  for id in $(task_ids); do
+    [ "$(meta_get "$id" host)" = "$name" ] && [ "$(meta_get "$id" archived)" != 1 ] && users="$users $id"
+  done
+  [ -z "$users" ] || die "tasks still on host $name:$users. Finish and clean them up first (minion done / minion prune)."
+  awk -v n="$name" '$0 ~ /^#/ || $1 != n' "$MINION_HOME/hosts.conf" > "$MINION_HOME/hosts.conf.tmp" \
+    && mv "$MINION_HOME/hosts.conf.tmp" "$MINION_HOME/hosts.conf"
+  rm -f "$STATE_DIR/hostroot.$name"
+  echo "removed host $name"
+}
+
+start_session() {  # <name> <cwd> <command>
+  tmux has-session -t "$1" 2>/dev/null && { echo "$1 already running"; return 0; }
+  # Export inside the command too: a login shell profile may reset PATH.
+  tmux new-session -d -s "$1" -c "$2" -x 220 -y 50 -e "MINION_HOME=$MINION_HOME" \
+    "export MINION_HOME=$(shq "$MINION_HOME") PATH=$(shq "$MINION_ROOT/bin"):\"\$PATH\"; $3"
+  echo "started $1"
+}
+
+cmd_up() {
+  need tmux; need git; need jq
+  [ -d "$TASKS_DIR" ] || cmd_init
+  for f in AGENTS.md CLAUDE.md notes.md; do   # homes made before the supervisor folder existed
+    [ -f "$MINION_HOME/$f" ] && [ ! -f "$SUP_DIR/$f" ] && mv "$MINION_HOME/$f" "$SUP_DIR/$f"
+    rm -f "$MINION_HOME/$f"
+  done
+  [ -f "$SUP_DIR/CLAUDE.md" ] || cmd_init >/dev/null
+  cp "$MINION_ROOT/templates/AGENTS.supervisor.md" "$SUP_DIR/AGENTS.md"
+  agent_valid "$SUPERVISOR_AGENT" || die "SUPERVISOR_AGENT must be claude or codex"
+  local mode=auto uuid launch id
+  [ "${1:-}" = --fresh ] && mode=fresh
+  uuid=$(cat "$STATE_DIR/supervisor.uuid" 2>/dev/null)
+  if [ "$mode" = fresh ] || [ -z "$uuid" ]; then mode=fresh; uuid=$(new_uuid); echo "$uuid" > "$STATE_DIR/supervisor.uuid"; fi
+  launch=$(agent_start_cmd "$mode" "$SUPERVISOR_AGENT" "$uuid" "$SUPERVISOR_MODEL" \
+    "You are the minion supervisor. Read AGENTS.md and notes.md in this folder, run \`minion status\` and \`minion inbox\`, then wait for messages." \
+    "minion restarted your session. Re-read AGENTS.md, run \`minion status\` and \`minion inbox\`, then wait for messages.")
+  agent_trust local "$SUPERVISOR_AGENT" "$SUP_DIR"
+  start_session "$SUP_SESSION" "$SUP_DIR" "$launch; exec bash -l"
+  start_session "$WATCH_SESSION" "$MINION_HOME" "$MINION_ROOT/bin/minion watch"
+  if [ "$WEB_ENABLED" = 1 ]; then
+    need python3
+    start_session "$WEB_SESSION" "$MINION_HOME" "$MINION_ROOT/bin/minion web; exec bash -l"
+  fi
+  if [ "$SLACK_ENABLED" = 1 ]; then
+    [ -n "${SLACK_BOT_TOKEN:-}" ] && [ -n "${SLACK_APP_TOKEN:-}" ] && [ -n "${SLACK_OWNER_ID:-}" ] \
+      || die "Slack enabled but SLACK_BOT_TOKEN, SLACK_APP_TOKEN or SLACK_OWNER_ID is missing"
+    start_session "$SLACK_SESSION" "$MINION_HOME" \
+      "set -a; . $(shq "$MINION_HOME/config"); . $(shq "$MINION_HOME/secrets"); set +a; $SLACK_PYTHON $(shq "$MINION_ROOT/slack/bridge.py"); exec bash -l"
+  fi
+  # Bring back workers whose sessions are gone (e.g. after a reboot).
+  for id in $(task_ids); do
+    task_is_live "$id" || continue
+    host_tmux_alive "$(meta_get "$id" host)" "minion-$id" 2>/dev/null && continue
+    ( cmd_resume "$id" ) || warn "could not restart $id; see: minion status $id"
+  done
+  echo "talk to the supervisor: minion attach supervisor"
+  [ "$WEB_ENABLED" = 1 ] && echo "web page: minion web --url"
+  return 0
+}
+
+cmd_web() {
+  local tokf="$STATE_DIR/web.token"
+  mkdir -p "$STATE_DIR"
+  if [ ! -s "$tokf" ]; then
+    ( umask 077; LC_ALL=C tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c 32 > "$tokf" )
+  fi
+  if [ "${1:-}" = --url ]; then echo "http://127.0.0.1:$WEB_PORT/?t=$(cat "$tokf")"; return; fi
+  need python3
+  MINION_BIN="$MINION_ROOT/bin/minion" WEB_PORT=$WEB_PORT WEB_TOKEN_FILE=$tokf \
+    exec python3 -I "$MINION_ROOT/web/server.py"
+}
+
+cmd_tui() {
+  need python3
+  [ -t 1 ] || die "minion tui needs a terminal"
+  MINION_BIN="$MINION_ROOT/bin/minion" exec python3 -I "$MINION_ROOT/tui/tui.py"
+}
+
+cmd_down() {
+  local s
+  for s in "$SLACK_SESSION" "$WEB_SESSION" "$WATCH_SESSION" "$SUP_SESSION"; do
+    tmux kill-session -t "$s" 2>/dev/null && echo "stopped $s"
+  done
+  echo "workers were left running (minion status)"
+}
+
+sub=${1:-help}; shift || true
+case "$sub" in
+  init) cmd_init ;;
+  project) cmd_project "$@" ;;
+  projects) grep -v '^#' "$MINION_HOME/projects.conf" 2>/dev/null || echo "no projects" ;;
+  host) cmd_host "$@" ;;
+  hosts) echo "local (built in)"; grep -v '^#' "$MINION_HOME/hosts.conf" 2>/dev/null ;;
+  up) cmd_up "$@" ;;
+  down) cmd_down ;;
+  inbox) sup_drain ;;
+  spawn) cmd_spawn "$@" ;;
+  resume) cmd_resume "$@" ;;
+  status) cmd_status "$@" ;;
+  send) cmd_send "$@" ;;
+  peek) cmd_peek "$@" ;;
+  attach) cmd_attach "$@" ;;
+  tail) cmd_tail "$@" ;;
+  take) cmd_take "$@" ;;
+  release) cmd_release "$@" ;;
+  edit) cmd_edit "$@" ;;
+  report) cmd_report "$@" ;;
+  merge) cmd_merge "$@" ;;
+  done) cmd_done "$@" ;;
+  prune) cmd_prune "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  slack) cmd_slack "$@" ;;
+  watch) cmd_watch "$@" ;;
+  web) cmd_web "$@" ;;
+  tui) cmd_tui ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

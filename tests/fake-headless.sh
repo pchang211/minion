@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Fake headless agent for tests. The runner calls it once per turn:
+#   MINION_TURN=first|next bash fake-headless.sh "<prompt>"   or   bash fake-headless.sh --take
+if [ "$1" = --take ]; then echo "fake interactive session; press Enter to hand back"; read -r _; exit 0; fi
+prompt=$1; tdir=$MINION_TASK_DIR
+report() { echo "$(date +%s) $1" >> "$tdir/status"; }
+echo "{\"turn\":\"$MINION_TURN\"}"
+if [ "$MINION_TURN" = first ]; then
+  brief=$(printf '%s' "$prompt" | grep -oE '/[^ ]*brief\.md' | head -n 1)
+  [ "$(git rev-parse --show-toplevel)" = "$(sed -n 's/^- Worktree (your only place to edit): `\(.*\)`$/\1/p' "$brief")" ] \
+    || { report "blocked: launched outside my worktree"; exit 0; }
+  grep -q '^# Messages' "$brief" || { report "blocked: brief has no headless message rules"; exit 0; }
+  git commit -q --allow-empty -m "fake change in $tdir"
+  report "needs-decision: which color? recommend blue"
+  exit 0
+fi
+case "$prompt" in *restarted*) report "working: resumed after restart"; report "paused: resumed"; exit 0 ;; esac
+msg=$(printf '%s\n' "$prompt" | sed -n '/^--- message/{n;p;}' | head -n 1)
+case "$msg" in
+  silent) report "working: thinking"; echo "{\"said\":\"I stopped without reporting\"}" ;;
+  sleep) report "working: sleeping"; sleep 30; report "done: slept" ;;
+  push) git push -q -u origin HEAD 2>/dev/null; report "done: pushed" ;;
+  report) printf 'Answer: 42\n' > "$tdir/report.md"; report "done: wrote report" ;;
+  *) report "done: answer was $msg" ;;
+esac

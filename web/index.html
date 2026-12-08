@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>minion</title>
+<style>
+  :root { --bg:#fbfbfa; --fg:#1d1d1b; --muted:#6b6b66; --line:#e3e2dd; --panel:#fff; --accent:#2457d6; --term:#16171a; --termfg:#e6e6e3;
+          --warn:#a15c00; --bad:#b3261e; --good:#1e7a3c; --k-ship:#1f5fbf; --k-research:#7a3fb8; --k-review:#8a5a00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141414; --fg:#e8e8e5; --muted:#9a9a94; --line:#2b2b29; --panel:#1b1b1a; --accent:#7aa2ff;
+          --term:#0c0c0d; --warn:#e0a040; --bad:#ff7a70; --good:#5cc983; --k-ship:#7fb0ff; --k-research:#c49bff; --k-review:#e8b75c; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:baseline; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; }
+  header .muted { color:var(--muted); font-size:12px; }
+  main { display:grid; grid-template-columns: 300px 1fr; min-height: calc(100vh - 46px); }
+  nav { border-right:1px solid var(--line); padding:8px; overflow:auto; }
+  nav button { display:block; width:100%; text-align:left; background:none; border:1px solid transparent; border-radius:6px; padding:8px; color:inherit; font:inherit; cursor:pointer; }
+  nav button:hover { background:var(--panel); border-color:var(--line); }
+  nav button.sel { background:var(--panel); border-color:var(--accent); }
+  nav .id { font-weight:600; }
+  nav .meta, nav .last, nav .sum { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  nav .sum { opacity:.8; }
+  .state { font-size:11px; padding:1px 6px; border-radius:9px; border:1px solid var(--line); margin-left:6px; }
+  .state.needs-decision, .state.blocked, .state.failed { color:var(--bad); border-color:currentColor; }
+  .state.ready, .state.done, .state.merged { color:var(--good); border-color:currentColor; }
+  .state.paused, .state.pr { color:var(--warn); border-color:currentColor; }
+  section { padding:12px 16px; overflow:auto; min-width:0; }
+  h2 { font-size:15px; margin:0 0 4px; }
+  .facts { color:var(--muted); font-size:12px; margin-bottom:8px; word-break:break-all; }
+  .facts a { color:var(--accent); }
+  .about { margin:0 0 8px; max-width:70em; }
+  code.cmd { display:inline-block; background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:1px 6px; font-size:12px; user-select:all; }
+  pre.screen { background:var(--term); color:var(--termfg); padding:10px; border-radius:6px; font:12px/1.35 ui-monospace, Menlo, monospace; max-height:55vh; overflow:auto; white-space:pre-wrap; word-break:break-word; }
+  .log { font:12px/1.4 ui-monospace, Menlo, monospace; border:1px solid var(--line); border-radius:6px; padding:8px; max-height:30vh; overflow:auto; background:var(--panel); white-space:pre-wrap; word-break:break-word; }
+  .log .unread { font-weight:600; }
+  form { display:flex; gap:8px; margin:10px 0; }
+  textarea { flex:1; min-height:44px; font:inherit; padding:8px; border-radius:6px; border:1px solid var(--line); background:var(--panel); color:inherit; }
+  form button { font:inherit; padding:0 14px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  .note { color:var(--muted); font-size:12px; min-height:1em; }
+  .empty { color:var(--muted); padding:24px 0; }
+  .tabs { display:flex; gap:4px; margin:8px 0 6px; }
+  .tabs button { font:inherit; font-size:12px; padding:3px 10px; border-radius:6px; border:1px solid var(--line); background:none; color:inherit; cursor:pointer; }
+  .tabs button.on { border-color:var(--accent); background:var(--panel); }
+  .tabs .ro { margin-left:auto; align-self:center; color:var(--muted); font-size:12px; }
+  .chat { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 12px; max-height:60vh; overflow:auto; }
+  .chat .turn { margin:14px 0 6px; font-weight:600; font-size:12px; color:var(--muted); border-top:1px solid var(--line); padding-top:8px; }
+  .chat .turn:first-child { border-top:0; margin-top:0; padding-top:0; }
+  .chat details { font:12px/1.4 ui-monospace, Menlo, monospace; color:var(--muted); margin:2px 0 6px; white-space:pre-wrap; word-break:break-word; }
+  .chat details summary { cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .chat .text { white-space:pre-wrap; word-break:break-word; margin:6px 0; }
+  .chat .tool { font:12px/1.4 ui-monospace, Menlo, monospace; color:var(--muted); white-space:pre-wrap; word-break:break-all; }
+  .chat .meta { font-size:11px; color:var(--muted); margin:4px 0; }
+  .chat .err { color:var(--bad); }
+  .chat .take { color:var(--warn); font-size:12px; margin:8px 0; }
+  .chat .live { font-size:11px; color:var(--muted); margin-top:8px; }
+  .kind { display:inline-block; font-size:11px; font-weight:600; line-height:1.4; padding:0 7px; border-radius:9px; border:1px solid currentColor; background:color-mix(in srgb, currentColor 14%, transparent); white-space:nowrap; }
+  .kind.ship { color:var(--k-ship); } .kind.research { color:var(--k-research); } .kind.review { color:var(--k-review); }
+  .logo svg { width:1.1em; height:1.1em; vertical-align:-0.2em; margin-right:0.3em; }
+  .steer { margin:8px 0; }
+  .steer > button { font:inherit; font-size:12px; padding:3px 10px; border-radius:6px; border:1px solid var(--line); background:none; color:inherit; cursor:pointer; }
+  .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; font-size:12px; }
+  .actions button { font:inherit; padding:3px 10px; border-radius:6px; border:1px solid var(--line); background:none; color:inherit; cursor:pointer; }
+  .actions button.danger { color:var(--bad); border-color:currentColor; }
+  .actions .note { word-break:break-word; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } nav { border-right:0; border-bottom:1px solid var(--line); max-height:35vh; } }
+</style>
+</head>
+<body>
+<header><h1>minion</h1><span class="muted" id="summary"></span></header>
+<main>
+  <nav id="list"></nav>
+  <section id="detail"><div class="empty">Pick the supervisor or a worker.</div></section>
+</main>
+<script>
+const $ = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); kids.forEach(k => e.append(k)); return e; };
+let selected = localStorage.getItem("minion.sel") || "supervisor";
+let sup = {};  // the supervisor's agent and model, from /api/tasks
+const ICONS = { local: "💻", remote: "☁️" };  // where a worker runs (place from /api/tasks)
+const icon = t => ICONS[t.place] ? ICONS[t.place] + " " : "";
+// Agent logos, drawn in the text colour so they read in light and dark themes:
+// Anthropic's mark for claude, OpenAI's knot for codex, Google's G for antigravity.
+// Other agents get none.
+const LOGOS = {
+  claude: '<path fill="currentColor" d="M17.304 3.541h-3.672l6.696 16.918H24Zm-10.608 0L0 20.459h3.744l1.37-3.553h7.005l1.369 3.553h3.744L10.536 3.541Zm-.371 10.223 2.291-5.945 2.292 5.945Z"/>',
+  codex: '<g fill="none" stroke="currentColor" stroke-width="1.6"><rect x="12.1" y="2.3" width="5.4" height="10.9" rx="2.7" transform="rotate(0 12 12)"/><rect x="12.1" y="2.3" width="5.4" height="10.9" rx="2.7" transform="rotate(60 12 12)"/><rect x="12.1" y="2.3" width="5.4" height="10.9" rx="2.7" transform="rotate(120 12 12)"/><rect x="12.1" y="2.3" width="5.4" height="10.9" rx="2.7" transform="rotate(180 12 12)"/><rect x="12.1" y="2.3" width="5.4" height="10.9" rx="2.7" transform="rotate(240 12 12)"/><rect x="12.1" y="2.3" width="5.4" height="10.9" rx="2.7" transform="rotate(300 12 12)"/></g>',
+  antigravity: '<path fill="currentColor" d="M12.48 10.92v3.28h7.84c-.24 1.84-.853 3.187-1.787 4.133-1.147 1.147-2.933 2.4-6.053 2.4-4.827 0-8.6-3.893-8.6-8.72s3.773-8.72 8.6-8.72c2.6 0 4.507 1.027 5.907 2.347l2.307-2.307C18.747 1.44 16.133 0 12.48 0 5.867 0 .307 5.387.307 12s5.56 12 12.173 12c3.573 0 6.267-1.173 8.373-3.36 2.16-2.16 2.84-5.213 2.84-7.667 0-.76-.053-1.467-.173-2.053H12.48z"/>',
+};
+function logo(agent) {
+  if (!Object.hasOwn(LOGOS, agent)) return "";
+  const s = $("span", { className: "logo" });
+  s.innerHTML = `<svg viewBox="0 0 24 24" role="img" aria-label="${agent}"><title>${agent}</title>${LOGOS[agent]}</svg>`;
+  return s;
+}
+
+// Each task's kind as a coloured pill with an icon and the word.
+const KINDS = {
+  ship: { icon: "🚢", what: "code change → PR" },
+  research: { icon: "🔬", what: "investigation → report" },
+  review: { icon: "👀", what: "reviews a PR" },
+};
+const kindOf = t => t.kind || "";
+function kindBadge(t) {
+  const k = kindOf(t);
+  if (!Object.hasOwn(KINDS, k)) return k;
+  return $("span", { className: "kind " + k, title: `${k} (${KINDS[k].what})`, textContent: `${KINDS[k].icon} ${k}` });
+}
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (r.status === 401) { document.body.textContent = "Signed out. Open the URL from `minion web --url`."; throw new Error("401"); }
+  return r.json();
+}
+
+function navItem(id, title, meta, last, state, summary) {
+  const b = $("button", { className: id === selected ? "sel" : "" },
+    $("div", {}, $("span", { className: "id", textContent: title }), state ? $("span", { className: "state " + state, textContent: state }) : ""),
+    summary ? $("div", { className: "sum", textContent: summary, title: summary }) : "",
+    $("div", { className: "meta" }, ...[meta].flat()),
+    last ? $("div", { className: "last", textContent: last }) : "");
+  b.onclick = () => { selected = id; localStorage.setItem("minion.sel", id); refresh(); };
+  return b;
+}
+
+async function refreshList() {
+  const r = await api("/api/tasks"), tasks = r.tasks;
+  sup = r.supervisor || {};
+  const live = tasks.filter(t => /^(starting|working|paused|needs-decision|blocked|pr|ready)$/.test(t.state)).length;
+  document.getElementById("summary").textContent = `${tasks.length} task(s), ${live} active`;
+  const list = document.getElementById("list");
+  list.replaceChildren(navItem("supervisor", "supervisor", ["your assistant · ", logo(sup.agent), `${sup.agent || "?"}${sup.model ? " " + sup.model : ""}`], "", ""),
+    ...tasks.map(t => navItem(t.id, icon(t) + t.id, [kindBadge(t), ` ${t.project} · ${t.host} · `, logo(t.agent), `${t.agent}${t.model ? " " + t.model : ""}`],
+      (t.last_status || "").replace(/^\d+ /, ""), t.state, t.summary || "")));
+  return tasks;
+}
+
+function link(url) {
+  return /^https:\/\/github\.com\/[^\s]+\/pull\/\d+$/.test(url) ? $("a", { href: url, target: "_blank", rel: "noopener", textContent: url }) : url;
+}
+
+// The panel is built once per selection; refreshes only replace its contents,
+// so typing in the message box is never interrupted. Worker views are read-only:
+// the transcript and screen only display, and the message box (closed by default)
+// queues a message for the worker's next turn instead of typing into it.
+let panel = null;
+
+function hms(at) { return new Date((at || 0) * 1000).toLocaleTimeString(); }
+
+// One transcript event (lib/render.sh) as page elements.
+function chatItem(ev) {
+  switch (ev.k) {
+    case "turn": {
+      const frag = document.createDocumentFragment();
+      frag.append($("div", { className: "turn", textContent: `Turn ${ev.n} · ${hms(ev.at)}` }));
+      if (ev.prompt) {
+        const d = $("details", {}, $("summary", { textContent: "→ " + ev.prompt.replace(/\s+/g, " ").slice(0, 200) }));
+        d.append(ev.prompt);
+        frag.append(d);
+      }
+      return frag;
+    }
+    case "text": return $("div", { className: "text", textContent: ev.t });
+    case "tool": return $("div", { className: "tool", textContent: `→ ${ev.name}: ${ev.arg}` });
+    case "done": return $("div", { className: "meta", textContent: "cost" in ev ? `turn finished in ${ev.secs}s · $${ev.cost} for the conversation so far` : "tin" in ev ? `turn finished (${ev.tin} in, ${ev.tout} out tokens)` : "turn finished" });
+    case "init": return $("div", { className: "meta", textContent: `${ev.model ? ev.model + " · " : ""}session ${ev.sid}` });
+    case "err": return $("div", { className: "text err", textContent: ev.t });
+    case "take": return $("div", { className: "take", textContent: `Taken over at ${hms(ev.at)}: someone is using this conversation interactively (not shown here). Messages wait until it's handed back.` });
+    case "back": return $("div", { className: "take", textContent: `Handed back at ${hms(ev.at)}.` });
+    default: return null;
+  }
+}
+
+function openStream(p) {
+  closeStream(p);
+  const es = new EventSource(`/api/task/${encodeURIComponent(p.id)}/stream`);
+  p.es = es;
+  es.onopen = () => { p.chat.replaceChildren(p.live); p.live.textContent = "live"; };  // the server replays from the start
+  es.onmessage = e => {
+    let ev; try { ev = JSON.parse(e.data); } catch { return; }
+    const el = chatItem(ev); if (!el) return;
+    const stick = p.chat.scrollTop + p.chat.clientHeight >= p.chat.scrollHeight - 30;
+    p.chat.insertBefore(el, p.live);
+    while (p.chat.childNodes.length > 5000) p.chat.firstChild.remove();
+    if (stick) p.chat.scrollTop = p.chat.scrollHeight;
+  };
+  es.addEventListener("end", e => {
+    let err = ""; try { err = JSON.parse(e.data).error; } catch {}
+    p.live.textContent = err ? `not available: ${err}` : "transcript ended";
+    es.close();
+  });
+  es.onerror = () => { if (p.es) p.live.textContent = "reconnecting…"; };
+}
+function closeStream(p) { if (p && p.es) { p.es.close(); p.es = null; } }
+
+function buildPanel(tasks) {
+  closeStream(panel);
+  const sec = document.getElementById("detail");
+  const t = tasks.find(x => x.id === selected) || {};
+  const isSup = selected === "supervisor", headless = !isSup && t.mode === "headless";
+  const title = $("h2"), about = $("p", { className: "about" }), facts = $("div", { className: "facts" }), who = $("div", { className: "facts" }), attach = $("div", { className: "facts" });
+  const box = $("textarea", { placeholder: isSup ? "Message the supervisor…" : `Message ${selected}; it runs as the worker's next turn…` });
+  const note = $("div", { className: "note" });
+  const form = $("form", {}, box, $("button", { type: "submit", textContent: "Send" }));
+  const screen = $("pre", { className: "screen" });
+  const live = $("div", { className: "live", textContent: "connecting…" });
+  const chat = $("div", { className: "chat" }, live);
+  const logTitle = $("h2", { textContent: isSup ? "Recent messages to the supervisor" : "Status log" });
+  const log = $("div", { className: "log" });
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const text = box.value.trim(); if (!text) return;
+    note.textContent = "sending…";
+    const r = await api("/api/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: selected, text }) });
+    note.textContent = r.message || (r.ok ? "sent" : "failed");
+    if (r.ok) box.value = "";
+  };
+  box.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
+  const p = { id: selected, title, about, facts, who, attach, screen, chat, live, log, fresh: true, headless, view: headless ? "transcript" : "screen" };
+  // The supervisor's box is always open (that's how you talk to it); a worker's opens on request.
+  let steer;
+  if (isSup) steer = $("div", {}, form, note);
+  else {
+    const open = $("button", { type: "button", textContent: "Message this worker…" });
+    steer = $("div", { className: "steer" }, open);
+    open.onclick = () => { steer.replaceChildren(form, note); box.focus(); };
+  }
+  let tabs = "", view = screen;
+  if (headless) {
+    const bT = $("button", { type: "button", textContent: "Transcript", className: "on" });
+    const bS = $("button", { type: "button", textContent: "Screen" });
+    tabs = $("div", { className: "tabs" }, bT, bS, $("span", { className: "ro", textContent: "read-only" }));
+    view = $("div", {}, chat);
+    bT.onclick = () => { p.view = "transcript"; bT.className = "on"; bS.className = ""; view.replaceChildren(chat); };
+    bS.onclick = () => { p.view = "screen"; bS.className = "on"; bT.className = ""; view.replaceChildren(screen); p.fresh = true; refresh(); };
+  } else if (!isSup) {
+    tabs = $("div", { className: "tabs" }, $("span", { className: "ro", textContent: "read-only screen" }));
+  }
+  // Close worker: `minion done` after a confirm; if it refuses (work that hasn't landed),
+  // the reason and a separate Discard and close, which needs the task id typed out.
+  let actions = "";
+  if (!isSup) {
+    const id = selected;
+    const closeBtn = $("button", { type: "button", textContent: "Close worker" });
+    const discardBtn = $("button", { type: "button", className: "danger", textContent: "Discard and close…", hidden: true });
+    const closeNote = $("span", { className: "note" });
+    actions = $("div", { className: "actions" }, closeBtn, discardBtn, closeNote);
+    let reason = "";
+    const close = async discard => {
+      closeBtn.disabled = discardBtn.disabled = true;
+      closeNote.textContent = "closing…";
+      try {
+        const r = await api("/api/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, discard }) });
+        if (r.ok) { p.closed = true; closeBtn.hidden = discardBtn.hidden = true; closeNote.textContent = r.message || `closed ${id}`; refresh(); }
+        else if (r.refused) { reason = r.message || ""; discardBtn.hidden = false; closeNote.textContent = `Not closed: ${reason}.`; }
+        else closeNote.textContent = `Close failed: ${r.message || r.error || "?"}`;
+      } catch (e) { closeNote.textContent = `Close failed: ${e.message}`; }
+      closeBtn.disabled = discardBtn.disabled = false;
+    };
+    closeBtn.onclick = () => { if (confirm(`Close ${id}? This stops the worker and removes its worktree.`)) close(false); };
+    discardBtn.onclick = () => {
+      const typed = prompt(`${id} has work that hasn't landed: ${reason}.\n\nDiscard and close throws that work away for good. Type ${id} to confirm.`);
+      if (typed === null) return;
+      if (typed.trim() !== id) { closeNote.textContent = `Cancelled: that wasn't ${id}; nothing was discarded.`; return; }
+      close(true);
+    };
+    p.closeBtn = closeBtn; p.discardBtn = discardBtn;
+  }
+  sec.replaceChildren(title, about, facts, who, attach, actions, steer, tabs, view, logTitle, log);
+  panel = p;
+  if (headless) openStream(p);
+}
+
+async function refreshDetail(tasks) {
+  if (!panel || panel.id !== selected) buildPanel(tasks);
+  const p = panel;
+  const wantScreen = p.view === "screen";
+  const d = await api(`/api/task/${encodeURIComponent(selected)}?lines=300&screen=${wantScreen ? 1 : 0}`);
+  if (p !== panel) return;
+  if (wantScreen) {
+    const stick = p.fresh || p.screen.scrollTop + p.screen.clientHeight >= p.screen.scrollHeight - 20;
+    p.screen.textContent = d.screen || "(no screen: the session is not running)";
+    if (stick) p.screen.scrollTop = p.screen.scrollHeight;
+  }
+  if (selected === "supervisor") {
+    p.title.textContent = "supervisor";
+    p.facts.textContent = "";
+    p.about.hidden = true;
+    p.who.replaceChildren("Agent: ", logo(sup.agent), sup.agent_text || "?");
+    p.attach.replaceChildren("Attach: ", $("code", { className: "cmd", textContent: "minion attach supervisor" }));
+    p.log.replaceChildren(...(d.messages || []).map(m =>
+      $("div", { className: m.unread ? "unread" : "", textContent: `${new Date(m.at * 1000).toLocaleTimeString()}  ${m.text.trim()}` })));
+  } else {
+    const t = tasks.find(x => x.id === selected) || {};
+    // Nothing to close once it is closed (cleaned-up tasks leave the list).
+    if (p.closed || !t.id || t.state === "closed" || t.archived === "1") p.closeBtn.hidden = p.discardBtn.hidden = true;
+    p.title.replaceChildren(selected, t.state ? $("span", { className: "state " + t.state, textContent: t.state }) : "");
+    p.about.textContent = t.summary || "";  // set once at spawn; untrusted text, so textContent only
+    p.about.hidden = !t.summary;
+    const k = kindOf(t);
+    p.facts.replaceChildren(kindBadge(t), Object.hasOwn(KINDS, k) ? ` ${KINDS[k].what}` : "", ` · on ${t.project || ""} · runs on ${icon(t)}${t.runs_on || t.host || ""} · branch ${t.branch || ""}`);
+    p.who.replaceChildren("Agent: ", logo(t.agent), t.agent_text || t.agent || "?");
+    const prs = t.prs || [];
+    if (prs.length > 1) {
+      p.facts.append(" · PRs:");
+      for (const x of prs) p.facts.append(" ", `${x.n}.`, " ", link(x.url), ` (${(x.state || "open").toLowerCase()})`);
+    } else if (t.pr) p.facts.append(" · PR ", link(t.pr));
+    // View opens a research task's HTML page; Download saves the same report as markdown (report.md),
+    // which research and review tasks both write.
+    if (k === "research") p.facts.append(" · ", $("a", { href: `/report/${encodeURIComponent(selected)}`, target: "_blank", rel: "noopener", textContent: "View report" }));
+    if (k === "research" || k === "review") p.facts.append(" · ", $("a", { href: `/report/${encodeURIComponent(selected)}?download=1`, download: `${selected}-report.md`, textContent: k === "research" ? "Download" : "Download report" }));
+    const al = (d.attach || "").split("\n");
+    p.attach.replaceChildren("Watch in a terminal: ", $("code", { className: "cmd", textContent: p.headless ? `minion tail ${selected}` : al[0] }));
+    if (/minion take/.test(al[1] || "")) p.attach.append(" · Take over: ", $("code", { className: "cmd", textContent: `minion take ${selected}` }));
+    p.log.textContent = (d.status || []).map(l => l.replace(/^(\d+) /, (_, s) => new Date(s * 1000).toLocaleTimeString() + "  ")).join("\n") || "(nothing yet)";
+  }
+  if (p.fresh) p.log.scrollTop = p.log.scrollHeight;
+  p.fresh = false;
+}
+
+async function refresh() {
+  try { const tasks = await refreshList(); await refreshDetail(tasks); } catch (e) { /* retry next tick */ }
+}
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>
