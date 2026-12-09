@@ -6,9 +6,9 @@
 <title>minion</title>
 <style>
   :root { --bg:#fbfbfa; --fg:#1d1d1b; --muted:#6b6b66; --line:#e3e2dd; --panel:#fff; --accent:#2457d6; --term:#16171a; --termfg:#e6e6e3;
-          --warn:#a15c00; --bad:#b3261e; --good:#1e7a3c; --k-ship:#1f5fbf; --k-research:#7a3fb8; --k-review:#8a5a00; }
+          --warn:#a15c00; --bad:#b3261e; --good:#1e7a3c; --k-ship:#1f5fbf; --k-research:#7a3fb8; --k-review:#8a5a00; --take:#c2410c; }
   @media (prefers-color-scheme: dark) { :root { --bg:#141414; --fg:#e8e8e5; --muted:#9a9a94; --line:#2b2b29; --panel:#1b1b1a; --accent:#7aa2ff;
-          --term:#0c0c0d; --warn:#e0a040; --bad:#ff7a70; --good:#5cc983; --k-ship:#7fb0ff; --k-research:#c49bff; --k-review:#e8b75c; } }
+          --term:#0c0c0d; --warn:#e0a040; --bad:#ff7a70; --good:#5cc983; --k-ship:#7fb0ff; --k-research:#c49bff; --k-review:#e8b75c; --take:#ff9a52; } }
   * { box-sizing: border-box; }
   body { margin:0; font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
   header { display:flex; align-items:baseline; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); }
@@ -19,7 +19,7 @@
   nav button { display:block; width:100%; text-align:left; background:none; border:1px solid transparent; border-radius:6px; padding:8px; color:inherit; font:inherit; cursor:pointer; }
   nav button:hover { background:var(--panel); border-color:var(--line); }
   nav button.sel { background:var(--panel); border-color:var(--accent); }
-  nav .id { font-weight:600; }
+  nav .id { font-weight:600; overflow-wrap:anywhere; }
   nav .meta, nav .last, nav .sum { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   nav .sum { opacity:.8; }
   .state { font-size:11px; padding:1px 6px; border-radius:9px; border:1px solid var(--line); margin-left:6px; }
@@ -27,7 +27,7 @@
   .state.ready, .state.done, .state.merged { color:var(--good); border-color:currentColor; }
   .state.paused, .state.pr { color:var(--warn); border-color:currentColor; }
   section { padding:12px 16px; overflow:auto; min-width:0; }
-  h2 { font-size:15px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:0 0 4px; overflow-wrap:anywhere; }
   .facts { color:var(--muted); font-size:12px; margin-bottom:8px; word-break:break-all; }
   .facts a { color:var(--accent); }
   .about { margin:0 0 8px; max-width:70em; }
@@ -56,6 +56,10 @@
   .chat .take { color:var(--warn); font-size:12px; margin:8px 0; }
   .chat .live { font-size:11px; color:var(--muted); margin-top:8px; }
   .kind { display:inline-block; font-size:11px; font-weight:600; line-height:1.4; padding:0 7px; border-radius:9px; border:1px solid currentColor; background:color-mix(in srgb, currentColor 14%, transparent); white-space:nowrap; }
+  /* A worker taken over (minion take): a filled pill, so it stands out; pending and on hold (minion edit) are outlined and quieter. */
+  .takeover { display:inline-block; font-size:11px; font-weight:700; line-height:1.4; padding:0 7px; border-radius:9px; border:1px solid var(--take); margin-left:6px; white-space:nowrap; }
+  .takeover.live { background:var(--take); color:var(--bg); }
+  .takeover.pending, .takeover.editing { color:var(--take); border-style:dashed; font-weight:600; }
   .kind.ship { color:var(--k-ship); } .kind.research { color:var(--k-research); } .kind.review { color:var(--k-review); }
   .logo svg { width:1.1em; height:1.1em; vertical-align:-0.2em; margin-right:0.3em; }
   .steer { margin:8px 0; }
@@ -101,6 +105,10 @@ const KINDS = {
   review: { icon: "👀", what: "reviews a PR" },
 };
 const kindOf = t => t.kind || "";
+// A finished research task stays open until you close it, so its done reads "report ready"
+// (still coloured as done) rather than looking stuck. The TUI's shown_state() does the same.
+const kept = t => t.state === "done" && kindOf(t) === "research" && t.archived !== "1";
+const stateBadge = t => t.state ? $("span", { className: "state " + t.state, textContent: kept(t) ? "report ready" : t.state }) : "";
 function kindBadge(t) {
   const k = kindOf(t);
   if (!Object.hasOwn(KINDS, k)) return k;
@@ -113,9 +121,9 @@ async function api(path, opts) {
   return r.json();
 }
 
-function navItem(id, title, meta, last, state, summary) {
+function navItem(id, title, meta, last, badge, summary, take = "") {
   const b = $("button", { className: id === selected ? "sel" : "" },
-    $("div", {}, $("span", { className: "id", textContent: title }), state ? $("span", { className: "state " + state, textContent: state }) : ""),
+    $("div", {}, $("span", { className: "id", textContent: title }), badge || "", take),
     summary ? $("div", { className: "sum", textContent: summary, title: summary }) : "",
     $("div", { className: "meta" }, ...[meta].flat()),
     last ? $("div", { className: "last", textContent: last }) : "");
@@ -131,7 +139,7 @@ async function refreshList() {
   const list = document.getElementById("list");
   list.replaceChildren(navItem("supervisor", "supervisor", ["your assistant · ", logo(sup.agent), `${sup.agent || "?"}${sup.model ? " " + sup.model : ""}`], "", ""),
     ...tasks.map(t => navItem(t.id, icon(t) + t.id, [kindBadge(t), ` ${t.project} · ${t.host} · `, logo(t.agent), `${t.agent}${t.model ? " " + t.model : ""}`],
-      (t.last_status || "").replace(/^\d+ /, ""), t.state, t.summary || "")));
+      (t.last_status || "").replace(/^\d+ /, ""), stateBadge(t), t.summary || "", takeBadge(t))));
   return tasks;
 }
 
@@ -145,6 +153,29 @@ function link(url) {
 // queues a message for the worker's next turn instead of typing into it.
 let panel = null;
 
+// What a worker is doing now: `take` and `queued` come from `minion status --json`,
+// read on the worker's host (mode_text in tui/tui.py says the same).
+function waitingText(n) { return Number.isInteger(n) && n > 0 ? `${n} message${n === 1 ? "" : "s"} waiting` : ""; }
+function modeText(t) {
+  const w = waitingText(t.queued), plus = w ? ` · ${w}` : "";
+  if (t.mode !== "headless") return `Mode: interactive${plus}`;
+  if (t.take === "live") return `Mode: taken over${plus} · end it: /exit or Ctrl-D in its session, or minion release ${t.id}`;
+  if (t.take === "pending") return "Mode: headless (take-over pending: waits for the turn to end)";
+  if (t.take === "editing") return `Mode: headless (on hold: minion edit)${plus}`;
+  return "Mode: headless";
+}
+// The take-over as a pill (list and header): TAKEN OVER (filled), or take-over
+// pending / on hold for an edit (outlined), with the messages waiting.
+const TAKES = {
+  live: { text: "✋ TAKEN OVER", what: "someone is using this worker interactively; end it: /exit or Ctrl-D in its session, or minion release" },
+  pending: { text: "✋ take-over pending", what: "a take-over starts when the current turn ends" },
+  editing: { text: "✎ on hold: edit", what: "on hold while its worktree is edited (minion edit)" },
+};
+function takeBadge(t) {
+  if (t.mode !== "headless" || !Object.hasOwn(TAKES, t.take || "")) return "";
+  const k = TAKES[t.take], w = t.take === "pending" ? "" : waitingText(t.queued);
+  return $("span", { className: "takeover " + t.take, textContent: k.text + (w ? ` · ✉ ${t.queued}` : ""), title: k.what + (t.take === "live" ? ` ${t.id}` : "") + (w ? ` · ${w}` : "") });
+}
 function hms(at) { return new Date((at || 0) * 1000).toLocaleTimeString(); }
 
 // One transcript event (lib/render.sh) as page elements.
@@ -198,7 +229,7 @@ function buildPanel(tasks) {
   const sec = document.getElementById("detail");
   const t = tasks.find(x => x.id === selected) || {};
   const isSup = selected === "supervisor", headless = !isSup && t.mode === "headless";
-  const title = $("h2"), about = $("p", { className: "about" }), facts = $("div", { className: "facts" }), who = $("div", { className: "facts" }), attach = $("div", { className: "facts" });
+  const title = $("h2"), about = $("p", { className: "about" }), facts = $("div", { className: "facts" }), who = $("div", { className: "facts" }), mode = $("div", { className: "facts" }), attach = $("div", { className: "facts" });
   const box = $("textarea", { placeholder: isSup ? "Message the supervisor…" : `Message ${selected}; it runs as the worker's next turn…` });
   const note = $("div", { className: "note" });
   const form = $("form", {}, box, $("button", { type: "submit", textContent: "Send" }));
@@ -216,7 +247,7 @@ function buildPanel(tasks) {
     if (r.ok) box.value = "";
   };
   box.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
-  const p = { id: selected, title, about, facts, who, attach, screen, chat, live, log, fresh: true, headless, view: headless ? "transcript" : "screen" };
+  const p = { id: selected, title, about, facts, who, mode, attach, screen, chat, live, log, fresh: true, headless, view: headless ? "transcript" : "screen" };
   // The supervisor's box is always open (that's how you talk to it); a worker's opens on request.
   let steer;
   if (isSup) steer = $("div", {}, form, note);
@@ -266,7 +297,7 @@ function buildPanel(tasks) {
     };
     p.closeBtn = closeBtn; p.discardBtn = discardBtn;
   }
-  sec.replaceChildren(title, about, facts, who, attach, actions, steer, tabs, view, logTitle, log);
+  sec.replaceChildren(title, about, facts, who, mode, attach, actions, steer, tabs, view, logTitle, log);
   panel = p;
   if (headless) openStream(p);
 }
@@ -287,6 +318,7 @@ async function refreshDetail(tasks) {
     p.facts.textContent = "";
     p.about.hidden = true;
     p.who.replaceChildren("Agent: ", logo(sup.agent), sup.agent_text || "?");
+    p.mode.textContent = "";
     p.attach.replaceChildren("Attach: ", $("code", { className: "cmd", textContent: "minion attach supervisor" }));
     p.log.replaceChildren(...(d.messages || []).map(m =>
       $("div", { className: m.unread ? "unread" : "", textContent: `${new Date(m.at * 1000).toLocaleTimeString()}  ${m.text.trim()}` })));
@@ -294,12 +326,13 @@ async function refreshDetail(tasks) {
     const t = tasks.find(x => x.id === selected) || {};
     // Nothing to close once it is closed (cleaned-up tasks leave the list).
     if (p.closed || !t.id || t.state === "closed" || t.archived === "1") p.closeBtn.hidden = p.discardBtn.hidden = true;
-    p.title.replaceChildren(selected, t.state ? $("span", { className: "state " + t.state, textContent: t.state }) : "");
+    p.title.replaceChildren(selected, stateBadge(t), takeBadge(t));
     p.about.textContent = t.summary || "";  // set once at spawn; untrusted text, so textContent only
     p.about.hidden = !t.summary;
     const k = kindOf(t);
     p.facts.replaceChildren(kindBadge(t), Object.hasOwn(KINDS, k) ? ` ${KINDS[k].what}` : "", ` · on ${t.project || ""} · runs on ${icon(t)}${t.runs_on || t.host || ""} · branch ${t.branch || ""}`);
     p.who.replaceChildren("Agent: ", logo(t.agent), t.agent_text || t.agent || "?");
+    p.mode.textContent = modeText(t);
     const prs = t.prs || [];
     if (prs.length > 1) {
       p.facts.append(" · PRs:");
@@ -309,6 +342,7 @@ async function refreshDetail(tasks) {
     // which research and review tasks both write.
     if (k === "research") p.facts.append(" · ", $("a", { href: `/report/${encodeURIComponent(selected)}`, target: "_blank", rel: "noopener", textContent: "View report" }));
     if (k === "research" || k === "review") p.facts.append(" · ", $("a", { href: `/report/${encodeURIComponent(selected)}?download=1`, download: `${selected}-report.md`, textContent: k === "research" ? "Download" : "Download report" }));
+    if (kept(t)) p.facts.append(" · finished; open until you close it");
     const al = (d.attach || "").split("\n");
     p.attach.replaceChildren("Watch in a terminal: ", $("code", { className: "cmd", textContent: p.headless ? `minion tail ${selected}` : al[0] }));
     if (/minion take/.test(al[1] || "")) p.attach.append(" · Take over: ", $("code", { className: "cmd", textContent: `minion take ${selected}` }));

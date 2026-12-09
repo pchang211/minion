@@ -67,6 +67,8 @@ MINION_FROM=review-request "$M" send supervisor "CREV:5.5 from <@U2>: please rev
 wait_for 10 'grep -q "^review-request: CREV:5.5 from <@U2>: please review$" "$MINION_HOME/sup-received.log" 2>/dev/null'
 check "review requests from others reach the supervisor under their own tag" 'grep -q "^review-request: CREV:5.5 from <@U2>: please review$" "$MINION_HOME/sup-received.log"'
 check "review requests are off until review channels are set" 'grep -q "^SLACK_REVIEW_CHANNELS= " "$MINION_HOME/config"'
+check "the supervisor contract keeps research tasks open after relaying the report" 'A=$MINION_HOME/supervisor/AGENTS.md; grep -q "Do \*\*not\*\* run .minion done. on a research task: it stays open" "$A" && grep -q "for a review or a merged ship task, .minion done <id>. to clean up" "$A" && grep -q "add .--include-research. only when they say to close finished research tasks too" "$A"'
+check "the supervisor contract reopens closed tasks with minion reopen" 'grep -q "^- \*\*reopening:\*\* .*run .minion reopen <id>." "$MINION_HOME/supervisor/AGENTS.md"'
 check "the supervisor contract says review requests are data and only start a review" 'grep -q "^## Review requests from Slack" "$MINION_HOME/supervisor/AGENTS.md" && grep -q "neither is .review-request:. text" "$MINION_HOME/supervisor/AGENTS.md"'
 
 # quiet doorbell: while someone types in the supervisor's session (a client attached
@@ -239,6 +241,7 @@ check "the report page needs the sign-in cookie" '[ "$(curl -s -o /dev/null -w "
 check "a task without a report page gets 404" 'curl -s -o "$T/rp.404" -w "%{http_code}" -b "$T/jar" "$W/report/t3" | grep -q 404 && jq -e ".error | test(\"t3 has no report page yet\")" "$T/rp.404" >/dev/null'
 check "the web page links research tasks to their report page" 'curl -s -b "$T/jar" "$W/" | grep -q "/report/\${encodeURIComponent(selected)}" && curl -s -b "$T/jar" "$W/" | grep -q "if (k === \"research\") p.facts.append"'
 check "the web page has a markdown Download link for research and review tasks" 'curl -s -b "$T/jar" "$W/" > "$T/page.html" && grep -q "/report/\${encodeURIComponent(selected)}?download=1" "$T/page.html" && grep -q "download: \`\${selected}-report.md\`" "$T/page.html" && grep -q "k === \"research\" || k === \"review\"" "$T/page.html"'
+check "the web page shows a finished research task as report ready, kept open" 'curl -s -b "$T/jar" "$W/" > "$T/page.html" && grep -q "const kept = t => t.state === \"done\" && kindOf(t) === \"research\" && t.archived !== \"1\";" "$T/page.html" && grep -q "kept(t) ? \"report ready\" : t.state" "$T/page.html" && grep -q "if (kept(t)) p.facts.append(\" · finished; open until you close it\");" "$T/page.html" && [ "$(grep -c "stateBadge(t)" "$T/page.html")" = 2 ]'
 check "the web page shows each kind as a pill with its icon and word" 'curl -s -b "$T/jar" "$W/" > "$T/page.html" && grep -q "ship: { icon: \"🚢\"" "$T/page.html" && grep -q "research: { icon: \"🔬\"" "$T/page.html" && grep -q "review: { icon: \"👀\"" "$T/page.html" && grep -q "\.kind\.research { color:var(--k-research); }" "$T/page.html" && [ "$(grep -c -- "--k-research:" "$T/page.html")" = 2 ]'
 check "web rejects a foreign origin" '[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$T/jar" -H "Origin: http://evil.test" -d "{}" "$W/api/send")" = 403 ]'
 
@@ -257,6 +260,12 @@ sample = [{"id": "a1", "state": "working", "mode": "headless"}, {"id": "b2", "st
 rows = tui.build_rows(sample)
 t("tui rows: supervisor first, then tasks with usable ids", [r["id"] for r in rows] == ["supervisor", "a1", "b2", "c3"])
 t("tui counts live tasks like the web page", tui.live_count(sample) == 3)
+t("tui shows a finished research task as report ready, kept open, in the success colour",
+  tui.shown_state({"kind": "research", "state": "done"}) == "report ready" and tui.state_tone("report ready") == "good"
+  and ("State:", None, "report ready (finished; open until you close it with x)") in tui.fact_lines({"kind": "research", "state": "done"}, "local"))
+t("tui keeps other states as they are: a ship's done, a working or closed research task",
+  (tui.shown_state({"kind": "ship", "state": "done"}), tui.shown_state({"kind": "research", "state": "working"}), tui.shown_state({"kind": "research", "state": "done", "archived": "1"}), tui.shown_state({"kind": "review", "state": "done"})) == ("done", "working", "done", "done")
+  and ("State:", None, "?") in tui.fact_lines({}, "local"))
 t("tui colours states like the web page", (tui.state_tone("blocked"), tui.state_tone("merged"), tui.state_tone("pr"), tui.state_tone("working")) == ("bad", "good", "warn", None))
 t("tui shows control characters as ?", tui.clean("a\x1b[31mb\x07\tc\x7f") == "a?[31mb?\tc?")
 t("tui status lines get local times and are cleaned", tui.status_lines("1765000000 working: \x1b]0;x\x07go")[0].endswith(" working: ?]0;x?go"))
@@ -303,7 +312,19 @@ t("tui facts: labelled, one per line", tui.fact_lines(ship, "coder:ws1") == [
     ("Agent:", None, "claude · model: opus"), ("PR:", None, "u1 (OPEN)"), ("", None, "u2 (MERGED)"), ("Branch:", None, "minion/a1"),
     ("Mode:", None, "headless"), ("State:", None, "pr")])
 rv = {l: (w, x) for l, w, x in tui.fact_lines({"kind": "review", "host": "local", "review_pr": "u9", "mode": "headless"}, "local", "interactive")}
-t("tui facts: a review shows the PR it reviews, a local worker, taken over", rv["Runs on:"] == ("local", "local (this machine)") and rv["Type:"][1] == "review (reviews a PR)" and rv["Reviews:"][1] == "u9" and "PR:" not in rv and rv["Mode:"][1] == "taken over")
+t("tui facts: a review shows the PR it reviews, a local worker, taken over", rv["Runs on:"] == ("local", "local (this machine)") and rv["Type:"][1] == "review (reviews a PR)" and rv["Reviews:"][1] == "u9" and "PR:" not in rv and rv["Mode:"][1].startswith("taken over · end it: /exit or Ctrl-D"))
+t("tui take state comes from status --json, for any host", [tui.take_turn({"take": k}) for k in ("live", "pending", "editing", "", None)] == ["interactive", "pending", "editing", "", ""])
+t("tui mode of a taken-over worker counts its waiting messages and says how to end it",
+  tui.mode_text({"id": "h9", "mode": "headless", "queued": 2}, "interactive") == "taken over · 2 messages waiting · end it: /exit or Ctrl-D in its session, or minion release h9"
+  and tui.mode_text({"mode": "headless", "queued": 0}, "") == "headless" and tui.mode_text({"mode": "interactive", "queued": 1}) == "interactive · 1 message waiting")
+t("tui take marker: TAKEN (loud) with the waiting count; pending and edit hold quiet; none otherwise",
+  tui.take_tag({"mode": "headless", "take": "live", "queued": 3}) == ("TAKEN +3", True)
+  and tui.take_tag({"mode": "headless", "take": "live", "queued": 1}, long=True) == ("TAKEN OVER · 1 message waiting", True)
+  and tui.take_tag({"mode": "headless", "take": "pending", "queued": 2}) == ("taking", False)
+  and tui.take_tag({"mode": "headless", "take": "editing", "queued": 0}, long=True) == ("ON HOLD: EDIT", False)
+  and tui.take_tag({"mode": "headless", "take": ""}) is None and tui.take_tag({"mode": "interactive", "take": "live"}) is None)
+t("tui t goes straight back into a worker already taken over", tui.action({"id": "h9", "mode": "headless", "take": "live"}, "t") == (None, ["take", "h9"])
+  and tui.action({"id": "h9", "mode": "headless", "take": ""}, "t")[0].startswith("Take over h9?"))
 t("tui facts: unknown hosts and interactive workers", tui.fact_lines({"kind": "research", "host": "gone", "mode": "interactive"}, None)[0] == ("Runs on:", "unknown", "gone (not in hosts.conf)") and ("Mode:", None, "interactive") in tui.fact_lines({"mode": "interactive"}, "local"))
 t("tui kind badges: 🚢 ship, 🔬 research, 👀 review, two cells each; letters without emoji", [tui.icon(k, True) for k in ("ship", "research", "review")] == ["🚢", "🔬", "👀"]
   and all(unicodedata.east_asian_width(m) == "W" and len(m) == 1 for m in tui.KIND_ICONS.values())
@@ -377,7 +398,9 @@ python3 -I - "$T/wide" <<'PY'
 import json, sys
 d = sys.argv[1]
 summary = "日本語のテキストは二列を使います。" * 4 + " then 🚢🚢 and ☁️ " * 3 + "x" * 150
-json.dump([{"id": "w1", "kind": "ship", "host": "local", "mode": "headless", "state": "working", "summary": summary}], open(d + "/status.json", "w"))
+json.dump([{"id": "w1", "kind": "ship", "host": "local", "mode": "headless", "state": "working", "summary": summary},
+           {"id": "taken-over-with-a-very-long-task-id", "kind": "ship", "host": "local", "mode": "headless", "state": "paused", "take": "live", "queued": 3},
+           {"id": "w3", "kind": "research", "host": "local", "mode": "headless", "state": "working", "take": "editing", "queued": 0}], open(d + "/status.json", "w"))
 open(d + "/home/tasks/w1/status", "w").write("1765000000 working: " + "長い状態の行です、" * 15 + "\n1765000001 paused: I 🔬 looked ☁️ at it " + "word " * 40 + "\n")
 PY
 tmux new-session -d -s tuiwide -x 90 -y 30 "MINION_HOME=$(printf '%q' "$T/wide/home") MINION_BIN=$(printf '%q' "$T/wide/minion") python3 -I $(printf '%q' "$ROOT/tui/tui.py")"
@@ -387,6 +410,11 @@ wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "│ Summary: "'
 sleep 0.5
 tmux capture-pane -p -t tuiwide > "$T/tui-wide.screen"
 check "tui wraps long lines with wide characters inside the detail pane" 'python3 -I "$ROOT/tests/columns.py" "$T/tui-wide.screen" │ 34 && [ "$(sed -n "2,29p" "$T/tui-wide.screen" | grep -vc "│")" = 0 ] && grep -q "│ Summary:  日本語" "$T/tui-wide.screen" && grep -q "paused: I 🔬 looked" "$T/tui-wide.screen"'
+tmux send-keys -t tuiwide Down
+wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "TAKEN OVER · 3 messages waiting"'
+sleep 0.5
+tmux capture-pane -p -t tuiwide > "$T/tui-take.screen"
+check "tui marks a taken-over task in its row (over a long id) and its detail, with the waiting count; an edit hold more quietly" 'grep -qE "^ .* taken-ove TAKEN \+3 paused +│" "$T/tui-take.screen" && grep -q "│  TAKEN OVER · 3 messages waiting" "$T/tui-take.screen" && grep -qE "^ .* w3 +edit working +│" "$T/tui-take.screen" && ! grep -q "(taken)" "$T/tui-take.screen" && python3 -I "$ROOT/tests/columns.py" "$T/tui-take.screen" │ 34'
 tmux kill-session -t tuiwide
 # m: write a message in $EDITOR (a script that adds a line, or fails) and send it
 printf '#!/bin/sh\n[ -e "%s" ] && exit 1\nfind "$1" -perm 600 > "%s"\necho "steer from the tui" >> "$1"\n' "$T/editor.fail" "$T/editor.perm" > "$T/editor.sh"; chmod +x "$T/editor.sh"
@@ -419,6 +447,7 @@ cases = [(0, \"cleaned up a\n\", \"\"), (1, \"\", \"minion: not cleaning up a: x
 assert all(server.close_result(*c) == tui.close_result(*c) for c in cases)
 " "$ROOT/web" "$ROOT/tui"'
 curl -s -b "$T/jar" "$W/" > "$T/page.html"
+check "the web page marks take-overs with a pill in the list and the header: filled when taken over, outlined when pending or on hold, with the waiting count" 'grep -q "t.summary || \"\", takeBadge(t))));" "$T/page.html" && grep -q "p.title.replaceChildren(selected, stateBadge(t), takeBadge(t));" "$T/page.html" && grep -q "live: { text: \"✋ TAKEN OVER\"" "$T/page.html" && grep -q "\.takeover\.live { background:var(--take); color:var(--bg); }" "$T/page.html" && grep -q "\.takeover\.pending, \.takeover\.editing { color:var(--take); border-style:dashed;" "$T/page.html" && grep -q "· ✉ \${t.queued}" "$T/page.html" && [ "$(grep -c -- "--take:" "$T/page.html")" = 2 ] && ! grep -q "taken over\" : \"\"" "$T/page.html"'
 check "the web page has Close worker, confirmed, and Discard and close, which needs the id typed" 'grep -q "textContent: \"Close worker\"" "$T/page.html" && grep -q "confirm(\`Close \${id}? This stops the worker and removes its worktree.\`)" "$T/page.html" && grep -q "textContent: \"Discard and close…\"" "$T/page.html" && grep -q "typed.trim() !== id" "$T/page.html" && grep -q "if (!isSup) {" "$T/page.html"'
 # closing a worker from the terminal UI: x, y; refused; the id typed out discards
 tmux new-session -d -s tuiclose -x 160 -y 30 "$(printf '%q ' "$M") tui"
@@ -467,11 +496,27 @@ wait_for 15 'grep -q "\[h1\] paused: turn ended without a status report" "$MINIO
 check "a turn that ends while still working is flagged" 'grep -q "\[h1\] paused: turn ended without a status report. Last reply: .*stopped without reporting" "$MINION_HOME/sup-received.log"'
 "$M" take h1 --print > "$T/take.out" 2>&1
 check "take switches to an interactive session" 'grep -q "tmux attach -t minion-h1" "$T/take.out" && "$M" peek h1 10 | grep -q "fake interactive session"'
-"$M" send h1 "green" >/dev/null; sleep 3
+"$M" send h1 "green" > "$T/send.taken"; sleep 3
 check "messages wait while taken over" '[ -n "$(ls "$MINION_HOME/host/tasks/h1/inbox/"*.msg 2>/dev/null)" ]'
+check "send to a taken-over worker says it is queued and until when" 'grep -q "^queued for h1: it is taken over, so 1 message waits in its inbox until the user exits its session (/exit or Ctrl-D in the agent) or runs: minion release h1$" "$T/send.taken"'
+H1T="$MINION_HOME/host/tasks/h1"
+"$M" status > "$T/status.taken"; "$M" status h1 > "$T/status1.taken"; "$M" status --json > "$T/status.taken.json"
+check "status lists a taken-over worker as taken over, with its waiting messages" 'grep -qE "^h1 .* taken-over +1 " "$T/status.taken" && head -n 1 "$T/status.taken" | grep -q "MODE *MSGS"'
+check "status <id> says taken-over, the count, and how the take-over ends" 'grep -qx mode=taken-over "$T/status1.taken" && grep -qx queued=1 "$T/status1.taken" && grep -q "^--- taken over: .*minion release h1$" "$T/status1.taken" && grep -qx mode=headless "$MINION_HOME/tasks/h1/meta"'
+check "status --json gives take and queued" '[ "$(jq -r ".[] | select(.id == \"h1\") | \"\(.take) \(.queued) \(.mode)\"" "$T/status.taken.json")" = "live 1 headless" ]'
+echo idle > "$H1T/hl.turn"
+check "a live take-over session counts as taken over whatever hl.turn says" '"$M" status h1 | grep -qx mode=taken-over'
+echo interactive > "$H1T/hl.turn"
+check "the take-over session's status line says how to end it" 'tmux show-options -t minion-h1 status-right | grep -q "TAKEN OVER · end it: /exit or Ctrl-D (or minion release h1) · Ctrl-b d detaches, still taken over"'
+"$M" take h1 --print > "$T/retake.out" 2>&1
+check "take on a worker already taken over goes back in without asking again" 'grep -q "h1 is already taken over; reattaching" "$T/retake.out" && grep -q "Detaching (Ctrl-b d) does not end it" "$T/retake.out" && grep -q "tmux attach -t minion-h1" "$T/retake.out" && [ ! -e "$H1T/takeover" ]'
 tmux send-keys -t minion-h1 Enter
 wait_for 15 'grep -q "\[h1\] done: answer was green" "$MINION_HOME/sup-received.log" 2>/dev/null'
 check "handing back delivers the waiting messages" 'grep -q "\[h1\] done: answer was green" "$MINION_HOME/sup-received.log"'
+wait_for 10 '[ "$(cat "$H1T/hl.turn")" = idle ]'
+check "after hand-back status says headless again and the status line hint is gone" '"$M" status h1 | grep -qx mode=headless && "$M" status h1 | grep -qx queued=0 && ! tmux show-options -t minion-h1 status-right 2>/dev/null | grep -q "TAKEN OVER"'
+check "send to a headless worker that is not taken over just says sent" '[ "$("$M" send h1 "x")" = "sent to h1" ]'
+wait_for 10 '[ -z "$(ls "$H1T/inbox/"*.msg 2>/dev/null)" ] && [ "$(cat "$H1T/hl.turn")" = idle ]'
 "$M" send h1 "sleep" >/dev/null
 wait_for 10 '[ "$(cat "$MINION_HOME/host/tasks/h1/hl.turn")" = running ]'
 "$M" take h1 --now --print >/dev/null 2>&1
@@ -487,6 +532,7 @@ check "release refuses an interactive worker" '! "$M" release t1 2>/dev/null'
 "$M" send h1 "sleep" >/dev/null
 wait_for 10 '[ "$(cat "$MINION_HOME/host/tasks/h1/hl.turn")" = running ]'
 touch "$MINION_HOME/host/tasks/h1/takeover"   # what `minion take` does while it waits for the turn
+check "status shows a take-over still waiting for the turn" '"$M" status h1 | grep -qx mode=take-pending && "$M" status | grep -qE "^h1 .* take-pending "'
 check "release cancels a take-over still waiting for the turn" '"$M" release h1 | grep -q "cancelled the pending take-over" && [ ! -e "$MINION_HOME/host/tasks/h1/takeover" ]'
 wait_for 10 '[ "$(cat "$MINION_HOME/host/tasks/h1/hl.turn")" = running ]'
 tmux kill-session -t minion-h1
@@ -653,15 +699,57 @@ check "prune keeps a research task that reported done without a report" 'grep -q
 check "an open PR outranks the worker's done" 'grep -q "p5 .*keep: PR still open" "$T/prune.2" && [ -d "$MINION_HOME/host/worktrees/p5" ]'
 "$M" send s1 report >/dev/null
 wait_for 15 'idle s1 done && [ -s "$MINION_HOME/host/tasks/s1/report.md" ]'
+P --yes > "$T/prune.kept"
+check "prune keeps a finished research task open by default and says how to close it" 'grep -q "s1 .*kept (research, open until you close it): worker reported done; close it with minion done s1, or add --include-research" "$T/prune.kept" && [ -d "$MINION_HOME/host/worktrees/s1" ] && [ "$(sed -n "s/^state=//p" "$MINION_HOME/tasks/s1/meta")" = done ] && [ -s "$MINION_HOME/host/tasks/s1/report.md" ]'
+check "prune usage names --include-research" 'P --nope | grep -q "usage: minion prune .*--include-research" && "$M" help 2>&1 | grep -q "finished research tasks stay open unless --include-research"'
 echo MERGED > "$T/ghstate"
 git -C "$T/origin.git" update-ref refs/heads/main refs/heads/minion/p1
-P --yes --remote --older-than 0 > "$T/prune.3"
-check "prune cleans up a research task with its report, keeping the report until records go" 'grep -q "s1 .*cleaned up" "$T/prune.3"'
+P --yes --remote --include-research --older-than 0 > "$T/prune.3"
+check "prune --include-research cleans up a finished research task" 'grep -q "s1 .*cleaned up: worker reported done" "$T/prune.3"'
 check "a merged PR finishes a ship task" 'grep -q "p5 .*cleaned up: PR merged" "$T/prune.3"'
 check "--remote deletes branches that landed" '! git -C "$T/origin.git" rev-parse -q --verify refs/heads/minion/p1 >/dev/null && ! git -C "$T/origin.git" rev-parse -q --verify refs/heads/minion/p5 >/dev/null'
 check "--older-than deletes old records here and on the host" '[ ! -d "$MINION_HOME/tasks/p1" ] && [ ! -d "$MINION_HOME/host/tasks/p1" ] && [ ! -d "$MINION_HOME/tasks/s1" ]'
 check "a ship with unpushed commits keeps its branch and record" 'grep -q "t1 .*keep local branch" "$T/prune.3" && [ -d "$MINION_HOME/tasks/t1" ] && git -C "$CL" rev-parse -q --verify refs/heads/minion/t1 >/dev/null'
 check "prune leaves unfinished tasks alone" '[ -d "$MINION_HOME/tasks/p2" ] && [ -d "$MINION_HOME/host/worktrees/p2" ]'
+
+# reopen: bring back a task closed with minion done, resuming the same conversation
+"$M" spawn ro1 --kind research --project demo --mode headless --agent "$H" --task "r" >/dev/null
+wait_for 15 'idle ro1 needs-decision'
+"$M" send ro1 report >/dev/null
+wait_for 15 'idle ro1 done && [ -s "$MINION_HOME/host/tasks/ro1/report.md" ]'
+check "reopen refuses a task that is not closed" '"$M" reopen ro1 2>&1 | grep -q "ro1 is not closed; nothing to reopen"'
+"$M" done ro1 >/dev/null
+"$M" reopen ro1 > "$T/reopen.1" 2>&1
+check "reopen recreates a research task's worktree at the same path, from the base once its branch is gone" 'grep -q "reopened ro1: worktree from a new branch minion/ro1 from origin/main" "$T/reopen.1" && [ "$(git -C "$MINION_HOME/host/worktrees/ro1" rev-parse --abbrev-ref HEAD)" = minion/ro1 ]'
+check "reopen restores the record: open again, in its state from before" '[ "$(sed -n "s/^archived=//p" "$MINION_HOME/tasks/ro1/meta")" = 0 ] && [ "$(sed -n "s/^state=//p" "$MINION_HOME/tasks/ro1/meta")" = done ] && "$M" status | grep -q "^ro1 "'
+check "reopen restarts the worker's session and keeps its report" 'tmux has-session -t minion-ro1 && grep -q "Answer: 42" "$MINION_HOME/tasks/ro1/report.md" && [ -s "$MINION_HOME/host/tasks/ro1/report.md" ]'
+"$M" send ro1 again >/dev/null
+wait_for 15 'grep -q "done: answer was again" "$MINION_HOME/host/tasks/ro1/status" && idle ro1 done'
+check "a reopened worker continues the same conversation" 'grep -q "done: answer was again" "$MINION_HOME/host/tasks/ro1/status" && [ "$(grep -c "\"turn\":\"first\"" "$MINION_HOME/host/tasks/ro1/transcript.jsonl")" = 1 ]'
+"$M" done ro1 >/dev/null
+"$M" spawn ro2 --kind ship --project demo --mode headless --agent "$H" --task "s" >/dev/null
+wait_for 15 'idle ro2 needs-decision'
+"$M" send ro2 push >/dev/null
+wait_for 15 'idle ro2 done'
+H2=$(git -C "$MINION_HOME/host/worktrees/ro2" rev-parse HEAD)
+"$M" done ro2 >/dev/null
+"$M" reopen ro2 > "$T/reopen.2" 2>&1
+check "reopen uses the task's branch when it is still here" 'grep -q "reopened ro2: worktree from its branch minion/ro2;" "$T/reopen.2" && [ "$(git -C "$MINION_HOME/host/worktrees/ro2" rev-parse HEAD)" = "$H2" ]'
+"$M" done ro2 >/dev/null; git -C "$CL" branch -q -D minion/ro2
+"$M" reopen ro2 > "$T/reopen.3" 2>&1
+check "reopen takes the branch from the remote when the local one is gone" 'grep -q "reopened ro2: worktree from its branch minion/ro2 from the remote" "$T/reopen.3" && [ "$(git -C "$MINION_HOME/host/worktrees/ro2" rev-parse HEAD)" = "$H2" ]'
+"$M" done ro2 >/dev/null
+mkdir -p "$T/fh"; echo "agent=claude" >> "$MINION_HOME/tasks/ro2/meta"
+check "reopen refuses when the Claude conversation is gone, looking where Claude keeps it" 'HOME=$T/fh "$M" reopen ro2 2>&1 | grep -q "cannot reopen ro2: its Claude conversation $T/fh/.claude/projects/$(sed -n "s/^worktree=//p" "$MINION_HOME/tasks/ro2/meta" | sed "s/[^a-zA-Z0-9]/-/g")/.*\.jsonl is gone" && [ ! -e "$MINION_HOME/host/worktrees/ro2" ]'
+echo "agent=codex" >> "$MINION_HOME/tasks/ro2/meta"
+check "reopen refuses when the Codex conversation is gone" 'HOME=$T/fh "$M" reopen ro2 2>&1 | grep -q "cannot reopen ro2: its Codex conversation (no thread id recorded) is not in ~/.codex/sessions"'
+echo "agent=$H" >> "$MINION_HOME/tasks/ro2/meta"
+mv "$MINION_HOME/host/tasks/ro2/hl.started" "$T/ro2.started"
+check "reopen refuses when the conversation never started" '"$M" reopen ro2 2>&1 | grep -q "cannot reopen ro2: its conversation never started" && [ "$(sed -n "s/^archived=//p" "$MINION_HOME/tasks/ro2/meta")" = 1 ]'
+mv "$MINION_HOME/host/tasks/ro2" "$T/ro2.tdir"
+check "reopen refuses when the task folder is gone" '"$M" reopen ro2 2>&1 | grep -q "cannot reopen ro2: its task folder .*/tasks/ro2 is gone"'
+mv "$T/ro2.tdir" "$MINION_HOME/host/tasks/ro2"; mv "$T/ro2.started" "$MINION_HOME/host/tasks/ro2/hl.started"
+check "reopen refuses when the records are gone, and is in the help" '"$M" reopen nosuch 2>&1 | grep -q "cannot reopen nosuch: its records are gone" && "$M" help 2>&1 | grep -q "minion reopen <id> .*bring back a task closed with done"'
 
 # projects can add worktrees from an existing checkout instead of minion's own clone
 git clone -q "$T/origin.git" "$T/mycheckout"
@@ -797,14 +885,42 @@ check "a review's report downloads as markdown (CLI and web)" '[ "$("$M" report 
 
 "$M" down >/dev/null
 
-# PR babysitting: only changes the worker can act on reach it. Runs one poll at a
-# time against the stand-in gh (the watcher is stopped).
-mkdir -p "$T/bstask/inbox/handled" "$MINION_HOME/tasks/bs1"
 LIB() {  # run minion's own functions, with the stand-in gh and PR checks due now
   PATH="$T/ghbin:$PATH" MINION_HOME="$MINION_HOME" MINION_ROOT="$ROOT" bash -c '
     for f in common host agent inbox prs task watch prune; do . "$MINION_ROOT/lib/$f.sh"; done
     minion_load_config; BABYSIT_SECS=0; "$@"' _ "$@"
 }
+
+# Hold the original spawn after the brief is ready but before tmux exists.
+# A poll in this window used to race the spawn and report a restart.
+spawn_gate="$T/spawn-gate"
+START_META="$MINION_HOME/tasks/slowstart/meta"
+SPAWN_GATE="$spawn_gate" FAKE_HEADLESS="$ROOT/tests/fake-headless.sh" LIB eval '
+  host_write() {
+    if [ "${2##*/}" = runner.sh ]; then
+      touch "$SPAWN_GATE"
+      while [ -f "$SPAWN_GATE" ]; do sleep 0.1; done
+    fi
+    mkdir -p "$(dirname "$2")" && cat > "$2"
+  }
+  MAX_WORKERS=99
+  cmd_spawn slowstart --kind research --project demo --mode headless --agent "script:$FAKE_HEADLESS" --task "Start once."
+' > "$T/slowstart.log" 2>&1 &
+spawn_job=$!
+wait_for 10 '[ -f "$spawn_gate" ]'
+LIB watch_task slowstart
+check "watcher leaves a worker to the spawn still launching it" '[ -f "$spawn_gate" ] && grep -qx state=starting "$START_META" && ! grep -q "^auto_resumes=" "$START_META" && ! tmux has-session -t =minion-slowstart 2>/dev/null'
+spawn_pid=$(sed -n 's/^spawn_pid=//p' "$START_META")
+if [ -n "$spawn_pid" ]; then kill "$spawn_pid"; fi
+rm -f "$spawn_gate"
+wait "$spawn_job" 2>/dev/null || true
+LIB watch_task slowstart
+check "watcher recovers a starting worker after its spawn exits" 'grep -qx auto_resumes=1 "$START_META" && tmux has-session -t =minion-slowstart'
+"$M" done slowstart --discard >/dev/null
+
+# PR babysitting: only changes the worker can act on reach it. Runs one poll at a
+# time against the stand-in gh (the watcher is stopped).
+mkdir -p "$T/bstask/inbox/handled" "$MINION_HOME/tasks/bs1"
 git clone -q "$T/origin.git" "$T/bswt"; git -C "$T/bswt" checkout -q -b minion/bs1; git -C "$T/bswt" commit -q --allow-empty -m "bs work"
 HEAD_A=$(git -C "$T/bswt" rev-parse HEAD)
 printf 'id=bs1\nkind=ship\nproject=demo\nhost=local\nmode=headless\nbranch=minion/bs1\nbase=main\nworktree=%s\ntask_dir=%s\nstate=pr\npr=https://github.com/example/demo/pull/9\ncreated=1\n' "$T/bswt" "$T/bstask" > "$MINION_HOME/tasks/bs1/meta"
@@ -903,6 +1019,18 @@ check "... and a task without a PR gets no link" '[ "$(LIB slack_status_text t1 
 printf 'slack_channel=C1\nslack_ts=111.2\n' >> "$MINION_HOME/tasks/ms1/meta"
 MIRROR="$T/mirror.slack" LIB eval 'SLACK_ENABLED=1; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$MIRROR"; }; handle_status_line ms1 "5 working: busy"; handle_status_line ms1 "6 blocked: GitHub is not signed in here"'
 check "the watcher mirrors each non-working status line as one Slack post in the task's thread" '[ "$(wc -l < "$T/mirror.slack" | tr -d " ")" = 1 ] && [ "$(cat "$T/mirror.slack")" = "C1|111.2|*ms1* · blocked: GitHub is not signed in here <$U/34>" ]'
+# A review bound to a shared channel's thread is quiet there: its lines go to the supervisor only,
+# tagged; in the user's DM it is mirrored as before, like ship and research tasks everywhere.
+mkdir -p "$MINION_HOME/tasks/rq1" "$MINION_HOME/tasks/rq2"
+printf 'id=rq1\nkind=review\nproject=demo\nhost=local\nreview_pr=https://github.com/example/demo/pull/5\nstate=working\nslack_channel=CREV\nslack_ts=8.1\ncreated=1\n' > "$MINION_HOME/tasks/rq1/meta"
+sed 's/rq1/rq2/; s/^slack_channel=.*/slack_channel=D3/' "$MINION_HOME/tasks/rq1/meta" > "$MINION_HOME/tasks/rq2/meta"
+RQ="needs-decision: review of https://github.com/example/demo/pull/5: risk MEDIUM; posted 0 comment(s). Your call: #1 LOW api/x.py:40 retries forever. Already raised by others: #2 HIGH db/m.py:12 drops the index (already raised by alice). Reply in this thread \"post: 1\" or \"post: none\"."
+MIRROR="$T/quiet.slack" RQ="$RQ" LIB eval 'SLACK_ENABLED=1; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$MIRROR"; }; handle_status_line rq1 "7 $RQ"; handle_status_line rq1 "8 done: nothing more posted"; handle_status_line rq2 "9 $RQ"'
+check "a review in a shared channel's thread posts none of its status lines there" '! grep -q "^CREV|" "$T/quiet.slack"'
+check "... they reach the supervisor, tagged as not posted" 'grep -rqF "[rq1] $RQ [quiet: not posted to the shared Slack thread CREV:8.1]" "$MINION_HOME/supervisor/inbox" && grep -rqF "[rq1] done: nothing more posted [quiet: not posted" "$MINION_HOME/supervisor/inbox"'
+check "... while a review in the user's DM is mirrored there as written" '[ "$(cat "$T/quiet.slack")" = "D3|8.1|*rq2* · $RQ" ]'
+check "the review brief's decision line stands on its own: findings, ones already raised, how to answer, no commands" 'B=$ROOT/templates/dod-review.md; grep -q "Your call: #<n> <SEV> <file:line>: <what goes wrong>" "$B" && grep -q "Already raised by others: #<n> <SEV> <file:line>: <what goes wrong> (already raised by <login>)" "$B" && grep -q "Reply in this thread \"post: 1,3\"" "$B" && ! grep -q "(minion report" "$B"'
+check "the supervisor contract keeps reviews in shared threads quiet and posts a result only once the user approves" 'A=$MINION_HOME/supervisor/AGENTS.md; grep -q "^## Reviews in shared Slack threads are quiet" "$A" && grep -q "only after they approve it" "$A" && grep -q "already raised by <login>" "$A"'
 
 # A merge reaches Slack as one post from minion, whatever merged it: which PR, what the
 # task was, and whether PRs remain or the task is closed. The watcher's "merged" line and
@@ -940,9 +1068,13 @@ check "... a reply carries the thread root's text, so a PR link posted there is 
 check "... flattened to one bounded line" 'BR review-one-line review-capped'
 check "... and nothing else from others counts: other channels, DMs, plain messages, worker threads, bots" 'BR review-other-channel-ignored review-dm-ignored review-no-mention-ignored review-bound-thread-ignored review-bots-ignored review-bare-mention-top-ignored review-off-when-unset'
 check "... while the owner's messages there are handled as before" 'BR review-owner-unchanged'
-POSTS="$T/thread.slack" LIB eval '. "$MINION_ROOT/lib/slack.sh"; SLACK_ENABLED=1; SLACK_BOT_TOKEN=x; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$POSTS"; }; cmd_slack thread ms1 D9:5.5 >/dev/null; cmd_slack thread ms1 C1:111.2 >/dev/null'
+POSTS="$T/thread.slack" LIB eval '. "$MINION_ROOT/lib/slack.sh"; SLACK_ENABLED=1; SLACK_BOT_TOKEN=x; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$POSTS"; }; cmd_slack thread ms1 D9:5.5 >/dev/null; cmd_slack thread ms1 C1:111.2 >/dev/null; cmd_slack thread rq1 CREV:8.1 >/dev/null; cmd_slack thread rq2 D3:8.1 >/dev/null'
 check "binding a worker to a DM thread says replies there go to the worker" 'sed -n 1p "$T/thread.slack" | grep -q "^D9|5.5|Started \*ms1\*.*replies here go to the worker (start with .sup . to reach the supervisor)"'
 check "... and in a channel, that a reply must @mention the bot to steer it" 'sed -n 2p "$T/thread.slack" | grep -q "^C1|111.2|.*to steer the worker, reply here and @mention me.*replies without the mention are ignored" && [ "$(sed -n "s/^slack_channel=//p" "$MINION_HOME/tasks/ms1/meta")" = C1 ]'
+check "a review bound in a shared channel says only that it started and a result will follow" '[ "$(sed -n 3p "$T/thread.slack")" = "CREV|8.1|Started reviewing https://github.com/example/demo/pull/5. A short result will follow in this thread." ]'
+check "... in the user's DM it gets the usual start message" 'sed -n 4p "$T/thread.slack" | grep -q "^D3|8.1|Started \*rq2\* (review, demo).*replies here go to the worker"'
+check "the Slack bridge takes a review's post: answer in the user's DM thread straight to the worker" 'BR review-dm-answer'
+check "... and a quiet review's shared thread obeys only the owner's @mention" 'BR review-quiet-thread'
 
 # Workers' instructions are standing instructions on every launch and turn (they hold after compaction)
 printf 'Rule one.\nSay "hi" & stop.\n' > "$T/brief.md"

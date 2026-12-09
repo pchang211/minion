@@ -57,7 +57,13 @@ cmd_slack() {
           D*) steer="replies here go to the worker (start with \`sup \` to reach the supervisor)" ;;
           *) steer="to steer the worker, reply here and @mention me (put \`sup \` after the mention to reach the supervisor); replies without the mention are ignored" ;;
         esac
-        slack_post "$ch" "$ts" "Started *$id* ($(meta_get "$id" kind), $(meta_get "$id" project)). Progress lands in this thread; $steer. Watch: \`$attach\`" >/dev/null || die "post failed"
+        if [ "$(meta_get "$id" kind)" = review ] && [ "${ch#D}" = "$ch" ]; then
+          # A shared channel: coworkers read this thread, so a review stays quiet here
+          # (the watcher mirrors nothing) and says only what they need to know.
+          slack_post "$ch" "$ts" "Started reviewing $(meta_get "$id" review_pr). A short result will follow in this thread." >/dev/null || die "post failed"
+        else
+          slack_post "$ch" "$ts" "Started *$id* ($(meta_get "$id" kind), $(meta_get "$id" project)). Progress lands in this thread; $steer. Watch: \`$attach\`" >/dev/null || die "post failed"
+        fi
       else
         ch=$(slack_dm_channel)
         ts=$(slack_post "$ch" - "*$id* ($(meta_get "$id" kind), $(meta_get "$id" project)) · replies in this thread go to the worker · watch: \`$attach\`") || die "post failed"

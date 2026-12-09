@@ -68,12 +68,12 @@ Post the auto set first, then escalate; do not hold sure findings back. Posting 
 6. On a 422, fix the offending comment (usually by moving it into the body) and retry the whole review once. If that fails too, report `blocked: GitHub rejected the review: <error>`. Never post comments one at a time. If `gh` is not logged in or may not comment, report `blocked: <gh error>`.
 7. Add each posted review to `## Posted` in the report (its URL and which findings).
 
-Then report one line and end your turn:
-- findings escalated: `needs-decision: review of {{PR_URL}}: posted <k> comment(s) (<review url>); <m> finding(s) need the user's call: #<n>, #<n>, ... (minion report {{ID}}). Reply "post: <numbers>" (with any edited text) or "post: none".` Leave out ` (<review url>)` when nothing was posted.
-- nothing escalated, something posted: `done: risk <LEVEL>; posted <k> comment(s) (<review url>); nothing to decide`
-- no findings: `done: risk <LEVEL>; no concerns found; nothing posted`
+Then report one line and end your turn. This line is the whole message the user sees (in Slack on their phone, the web page, the terminal), so it must stand on its own: no `minion` commands, no "see the report". Describe each finding as `#<n> <SEV> <file:line>: <what goes wrong, one short clause>`, numbered as in the report, and list every HIGH or MEDIUM finding skipped as already raised as `#<n> <SEV> <file:line>: <what goes wrong> (already raised by <login>)`, so the user never thinks a serious problem went unnoticed. Write `Already raised by others: ...` only when there is at least one.
+- findings escalated: `needs-decision: review of {{PR_URL}}: risk <LEVEL>; posted <k> comment(s) (<review url>). Your call: #<n> <SEV> <file:line>: <what goes wrong>; #<n> ... Already raised by others: #<n> <SEV> <file:line>: <what goes wrong> (already raised by <login>). Reply in this thread "post: 1,3" (the numbers to post, with any edited text) or "post: none".` Leave out ` (<review url>)` when nothing was posted, and use the real numbers in the example.
+- nothing escalated, something posted: `done: risk <LEVEL>; posted <k> comment(s) (<review url>); nothing to decide. Already raised by others: ...`
+- nothing posted, nothing escalated: `done: risk <LEVEL>; no new concerns; nothing posted. Already raised by others: ...` (`no concerns found` instead when there are no findings at all)
 
-**The answer.** A `post: <numbers>` message names the escalated findings the user chose, possibly with edited text: post exactly those (with the edits) as one more COMMENT review, following the posting rules, add it to `## Posted`, and report `done: posted <k> more comment(s) (<review url>)`. Numbers that don't exist or weren't escalated are not posted; list them in the `done:` line as ignored. `post: none` → `done: nothing more posted`.
+**The answer.** A `post: <numbers>` message (from the user's Slack thread or relayed by the supervisor) names the escalated findings the user chose, possibly with edited text: post exactly those (with the edits) as one more COMMENT review, following the posting rules, add it to `## Posted`, and report `done: posted <k> more comment(s) (<review url>)`. Numbers that don't exist or weren't escalated are not posted; list them in the `done:` line as ignored. `post: none` → `done: nothing more posted`.
 
 # Re-review
 

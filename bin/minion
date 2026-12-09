@@ -41,7 +41,9 @@ Supervisor commands
                                       --summary: 2-3 sentences the UIs show, set once (default: the
                                       start of the task text)
   minion status [<id>|supervisor|--json]
-                                      list tasks, or one task's record (supervisor: its agent and model)
+                                      list tasks, or one task's record (supervisor: its agent and model);
+                                      MODE says taken-over while someone has a worker, MSGS counts
+                                      messages waiting for it
   minion resume <id> [--fresh]        restart a worker whose session is gone
   minion send <id|supervisor> <text>  steer a worker (or message the supervisor); "-" reads stdin
   minion peek <id|supervisor> [n]     last n lines of a session's screen
@@ -50,8 +52,12 @@ Supervisor commands
                                       workers open read-only; --write to type into one
   minion tail <id> [-n N|--all] [--no-follow] [--json]
                                       follow a worker's output (its transcript, or its screen)
-  minion take <id> [--now] [--print]  take over a headless worker in an interactive session
-  minion release <id>                 hand a taken-over worker back to headless mode (or end a stuck edit hold)
+  minion take <id> [--now] [--print]  take over a headless worker in an interactive session (or go back into
+                                      one you detached from); end it by exiting the agent (/exit or Ctrl-D)
+                                      or with minion release; detaching (Ctrl-b d) leaves it taken over
+                                      and messages to it wait
+  minion release <id>                 end a take-over from outside: hand the worker back to headless mode
+                                      (or end a stuck edit hold)
   minion edit <id> [--now]            hold a headless worker, open a shell in its worktree; on exit send
                                       your changes and an optional note
   minion report <id> [--html [--open]] [--save [<path>] [--force]]
@@ -63,9 +69,13 @@ Supervisor commands
                                       overwrites an existing file
   minion merge <id> [--pr <n>] --approved "<user's words>"   one PR per approval
   minion done <id> [--discard]        clean up a finished task
-  minion prune [--yes] [--remote] [--older-than <days>]
+  minion reopen <id>                  bring back a task closed with done: recreate its worktree (from its
+                                      branch, here or on the remote, else from the base) and resume the
+                                      same agent conversation
+  minion prune [--yes] [--remote] [--include-research] [--older-than <days>]
                                       clean up finished tasks, their branches and old records
-                                      (dry run unless --yes; --remote also deletes landed remote branches)
+                                      (dry run unless --yes; --remote also deletes landed remote branches;
+                                      finished research tasks stay open unless --include-research)
   minion slack reply|post|thread|ask-merge ...
 
 Internal
@@ -231,6 +241,7 @@ cmd_up() {
   # Bring back workers whose sessions are gone (e.g. after a reboot).
   for id in $(task_ids); do
     task_is_live "$id" || continue
+    task_start_in_progress "$id" && continue
     host_tmux_alive "$(meta_get "$id" host)" "minion-$id" 2>/dev/null && continue
     ( cmd_resume "$id" ) || warn "could not restart $id; see: minion status $id"
   done
@@ -288,6 +299,7 @@ case "$sub" in
   report) cmd_report "$@" ;;
   merge) cmd_merge "$@" ;;
   done) cmd_done "$@" ;;
+  reopen) cmd_reopen "$@" ;;
   prune) cmd_prune "$@" ;;
   doctor) cmd_doctor "$@" ;;
   slack) cmd_slack "$@" ;;

@@ -44,7 +44,7 @@ minion_text_jq() {  # jq program: compact event -> one line of text
   elif .k == "done" then (if has("cost") then "── turn finished in \(.secs)s · $\(.cost) for the conversation so far" elif has("tin") then "── turn finished (\(.tin) in, \(.tout) out tokens)" else "── turn finished" end)
   elif .k == "init" then "── " + (if (.model // "") != "" then .model + " · " else "" end) + "session \(.sid)"
   elif .k == "err" then "!! " + .t
-  elif .k == "take" then "\n── taken over at \(.at | hms). This is the worker'"'"'s own conversation. Exit the agent (/exit) or run minion release to hand it back; messages wait until then."
+  elif .k == "take" then "\n── taken over at \(.at | hms). This is the worker'"'"'s own conversation. End the take-over by exiting the agent (/exit or Ctrl-D) or with minion release; detaching (Ctrl-b d) leaves it taken over. Messages wait until it ends."
   elif .k == "back" then "\n── handed back at \(.at | hms); new messages run as headless turns"
   else empty end'
 }

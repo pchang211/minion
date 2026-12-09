@@ -11,8 +11,9 @@
 #   - an `editing` file (`minion edit`) holds the worker: no turn starts while
 #     it exists, and hl.turn says `editing`;
 #   - a `takeover` file switches the pane to an interactive session on the same
-#     conversation (`minion take`); when the user exits it, or `minion release`
-#     stops it (its pid is in hl.takepid), headless resumes.
+#     conversation (`minion take`), with a hint on the session's status line;
+#     when the user exits it, or `minion release` stops it (its pid is in
+#     hl.takepid), headless resumes. Detaching leaves it running.
 # Files it keeps in the task dir: transcript.jsonl (all raw agent events, plus
 # minion's own turn / take-over events, which `minion tail` and the web page show), turn-N.jsonl,
 # hl.turn (running|idle|interactive|editing), hl.pid (agent pid during a turn),
@@ -84,15 +85,30 @@ run_turn() {  # <prompt>
   fi
 }
 
+# While a take-over lasts, the session's status line says how to end it: the
+# agent's full-screen UI hides the pane's own text, and detaching does not end it.
+take_hint() {  # on|off
+  [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] || return 0
+  if [ "$1" = on ]; then
+    tmux set-option -q -t "$TMUX_PANE" status-right-length 200 \; \
+      set-option -q -t "$TMUX_PANE" status-right " TAKEN OVER · end it: /exit or Ctrl-D (or minion release $(basename "$tdir")) · Ctrl-b d detaches, still taken over " 2>/dev/null
+  else
+    tmux set-option -q -u -t "$TMUX_PANE" status-right \; set-option -q -u -t "$TMUX_PANE" status-right-length 2>/dev/null
+  fi
+  return 0
+}
+
 take_over() {
   rm -f "$tdir/takeover"
   echo interactive > "$tdir/hl.turn"
   event take
+  take_hint on
   # sh records its pid, then becomes the agent, so `minion release` can stop it.
   eval "sh -c 'echo \$\$ > \"\$0\"; exec \"\$@\"' $(printf '%q' "$tdir/hl.takepid") ${HL_TAKE//@SID@/$(sid)}"
   rm -f "$tdir/hl.takepid"
   # An agent stopped from outside can leave the terminal in its full-screen mode.
   stty sane 2>/dev/null; printf '\033[?1049l\033[?25h'
+  take_hint off
   echo idle > "$tdir/hl.turn"
   event back
 }

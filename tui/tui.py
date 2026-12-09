@@ -42,7 +42,7 @@ HOME = Path(os.environ.get("MINION_HOME", Path.home() / ".minion"))
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 LIVE = {"starting", "working", "paused", "needs-decision", "blocked", "pr", "ready"}
 BAD = {"needs-decision", "blocked", "failed"}
-GOOD = {"ready", "done", "merged"}
+GOOD = {"ready", "done", "merged", "report ready"}
 WARN = {"paused", "pr"}
 LIST_W = 34
 LABEL_W = 10  # the detail pane's fact labels
@@ -88,6 +88,15 @@ def state_tone(state):
     return "bad" if state in BAD else "good" if state in GOOD else "warn" if state in WARN else None
 
 
+def shown_state(task):
+    """The state as the list and facts show it: a finished research task stays open
+    until you close it, so its done reads "report ready" (as on the web page)."""
+    state = str(task.get("state", ""))
+    if state == "done" and kind_of(task) == "research" and not is_closed(task):
+        return "report ready"
+    return state
+
+
 def kind_of(task):
     """The task's kind: "ship", "research", "review", or "?" when missing."""
     return str(task.get("kind") or "?")
@@ -104,7 +113,7 @@ def action(row, key):
     if key == "enter":
         return None, ["attach", tid] if tid == "supervisor" else ["tail", tid, "--all"]
     if key == "t" and tid != "supervisor":
-        if is_headless(row):
+        if is_headless(row) and row.get("take") != "live":  # already taken: just go back in
             return (f"Take over {tid}? Minion pauses its messages until you exit or run "
                     f"minion release {tid}. [y/N]"), ["take", tid]
         return None, ["take", tid]
@@ -349,16 +358,53 @@ def parse_record(text):
     return out
 
 
+def take_turn(task):
+    """The live take-over state `minion status --json` reports (`take`: live,
+    pending, editing), in mode_text's terms. Read on the worker's host, so it
+    holds for Coder workers too."""
+    return {"live": "interactive", "pending": "pending", "editing": "editing"}.get(task.get("take"), "")
+
+
+def waiting_text(n):
+    return f"{n} message{'' if n == 1 else 's'} waiting" if isinstance(n, int) and n > 0 else ""
+
+
 def mode_text(task, turn=""):
     """headless, interactive, or taken over (a headless worker someone took;
-    `turn` is its hl.turn, known only for local workers)."""
+    `turn` is take_turn's), with the messages waiting in its inbox, if any."""
+    waiting = waiting_text(task.get("queued"))
     if not is_headless(task):
-        return "interactive"
+        return "interactive" + (f" · {waiting}" if waiting else "")
     if turn == "pending":
         return "headless (take-over pending: waits for the turn to end)"
     if turn == "editing":
-        return "headless (on hold: minion edit)"
-    return "taken over" if turn == "interactive" else "headless"
+        return "headless (on hold: minion edit)" + (f" · {waiting}" if waiting else "")
+    if turn == "interactive":
+        return ("taken over" + (f" · {waiting}" if waiting else "")
+                + f" · end it: /exit or Ctrl-D in its session, or minion release {task.get('id', '<id>')}")
+    return "headless"
+
+
+def take_tag(task, long=False):
+    """The take-over marker for the list row (short) and the detail header (long),
+    with the messages waiting, and whether it is loud (taken over) or quiet
+    (pending, on hold for an edit); None when there is none. The web page's
+    takeBadge says the same."""
+    if not is_headless(task):
+        return None
+    take, n = task.get("take"), task.get("queued")
+    n = n if isinstance(n, int) and n > 0 else 0
+    if take == "live":
+        text = "TAKEN OVER" if long else "TAKEN"
+    elif take == "pending":
+        return ("TAKE-OVER PENDING" if long else "taking"), False
+    elif take == "editing":
+        text = "ON HOLD: EDIT" if long else "edit"
+    else:
+        return None
+    if n:
+        text += f" · {waiting_text(n)}" if long else f" +{n}"
+    return text, take == "live"
 
 
 def fact_lines(task, transport, turn="", emoji=False):
@@ -381,8 +427,15 @@ def fact_lines(task, transport, turn="", emoji=False):
             out.append(("PR:" if k == 0 else "", None, p))
     out += [("Branch:", None, task.get("branch", "?")),
             ("Mode:", None, mode_text(task, turn)),
-            ("State:", None, task.get("state", "?"))]
+            ("State:", None, state_fact(task))]
     return out
+
+
+def state_fact(task):
+    shown = shown_state(task)
+    if shown == "report ready":
+        return "report ready (finished; open until you close it with x)"
+    return shown or "?"
 
 
 def task_status(tid):
@@ -541,17 +594,13 @@ class App:
         return host_transport(str(task.get("host", "")), self.hosts_conf)
 
     def turn(self, task):
-        """A local headless worker's turn ("interactive" when taken over, "pending"
-        while a take-over waits). Coder workers' turns would need a round trip: ""."""
-        tdir = task.get("task_dir")
-        if task.get("host") != "local" or not is_headless(task) or not tdir:
-            return ""
-        if (Path(tdir) / "takeover").exists():
-            return "pending"
-        try:
-            return (Path(tdir) / "hl.turn").read_text().strip()
-        except OSError:
-            return ""
+        return take_turn(task)
+
+    def take_attr(self, loud, mark=0):
+        """Taken over: bold, reversed against the row (yellow where there's colour);
+        pending and on hold: the same colour, dim."""
+        tone = self.colors.get("warn", 0)
+        return (tone | curses.A_BOLD | (mark ^ curses.A_REVERSE)) if loud else (tone | curses.A_DIM | mark)
 
     def selected(self):
         return next((r for r in self.rows if r["id"] == self.sel), None)
@@ -625,9 +674,16 @@ class App:
                 self.put_icon(y, 1, place(self.transport(row)) or "unknown", mark, list_w - 2)
                 if kind_of(row) in KIND_ICONS:
                     self.put_icon(y, 4, kind_of(row), mark, list_w - 5)
-            state = clean(row.get("state", ""))
+            state = clean(shown_state(row))
             if state:
-                x = max(len(label) + 1, list_w - 1 - len(state) - 1)
+                tag = take_tag(row)
+                shown = (tag[0] + " " if tag else "") + state
+                x = max(len(label) + 1, list_w - 1 - len(shown) - 1)
+                if tag:  # the marker wins over a long id's tail
+                    x = max(13, min(x, list_w - 1 - len(shown) - 1))  # keeps the id's first 5 letters
+                    self.put(y, x - 1, " " * (list_w - x), mark)
+                    self.put(y, x, tag[0], self.take_attr(tag[1], mark), list_w - 1 - x)
+                    x += len(tag[0]) + 1
                 self.put(y, x, state, mark | self.colors.get(state_tone(state), 0), list_w - 1 - x)
         if w >= 80:
             for y in range(1, h - 1):
@@ -655,6 +711,9 @@ class App:
                 for para in f"{hms(m['at'])} {m['text'].strip()}".splitlines():
                     body += [("", None, s, attr) for s in wrap(clean(para), width)]
         else:
+            tag = take_tag(row, long=True)
+            if tag:
+                head.append(("", None, fit(f" {tag[0]} " if tag[1] else tag[0], width), self.take_attr(tag[1])))
             for label, where, text in fact_lines(row, self.transport(row), self.turn(row), self.emoji):
                 tx = LABEL_W + (3 if where else 0)
                 for k, s in enumerate(wrap(clean(text), width - tx)):
@@ -670,7 +729,7 @@ class App:
         fact = row["id"] != "supervisor"
         for k, (label, where, text, attr) in enumerate(lines[:height]):
             y, x = y0 + k, x0
-            if fact and k < len(head):
+            if fact and k < len(head) and (label or where or not attr):
                 self.put(y, x, label, curses.A_BOLD, width)
                 x += LABEL_W
                 if where:

@@ -62,6 +62,16 @@ task_is_live() {  # <id>
   [ "$(meta_get "$1" archived)" != 1 ] && meta_get "$1" state | grep -qE "$LIVE_STATES_RE"
 }
 
+# The local spawn command still owns the first launch. Its record is already
+# visible while the brief and runner are being copied and before tmux exists.
+task_start_in_progress() {  # <id>
+  local pid
+  [ "$(meta_get "$1" state)" = starting ] || return 1
+  pid=$(meta_get "$1" spawn_pid)
+  case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null
+}
+
 live_worker_count() {
   local id n=0
   for id in $(task_ids); do task_is_live "$id" && n=$((n + 1)); done
@@ -268,6 +278,7 @@ EOF
     rskill=''
   fi
 
+  local meta; meta=$(meta_file "$id")
   mkdir -p "$TASKS_DIR/$id"
   : > "$TASKS_DIR/$id/status"
   {
@@ -278,8 +289,8 @@ EOF
     printf 'summary=%s\n' "$summary"
     # Never pr= for a review: that key is the task's own PR (lib/prs.sh).
     [ "$kind" = review ] && printf 'review_pr=%s\nreview_state=%s\nreview_head=%s\nreview_skill=%s\nreview_skill_from=%s\n' "$pr_url" "$st" "$head" "$rskill" "$src"
-    printf 'created=%s\nstate=starting\nstatus_off=0\nrings=0\n' "$(now)"
-  } > "$(meta_file "$id")"
+    printf 'created=%s\nstate=starting\nspawn_pid=%s\nstatus_off=0\nrings=0\n' "$(now)" "$$"
+  } > "$meta.tmp.$$" && mv "$meta.tmp.$$" "$meta" || die "could not write the task record"
 
   export TPL_ID=$id TPL_KIND=$kind TPL_PROJECT=$project TPL_BRANCH=$branch TPL_BASE=$base
   export TPL_WORKTREE=$wt TPL_TASK_DIR=$tdir TPL_STATUS="$tdir/status" TPL_INBOX="$tdir/inbox" TPL_MAX_PRS=$MAX_PRS
@@ -302,29 +313,120 @@ EOF
   echo "attach: $(host_attach_cmd "$host" "$session")"
 }
 
-# One JSON object per task: its meta fields plus the last status line and liveness slot.
+# A headless worker's live take-over state, read on its host (the record's
+# `mode` is the kind of worker and stays `headless` during a take-over). One
+# line per task, "<id> <take> <queued>": take is `live` (an interactive
+# take-over session is running: the pid the runner put in hl.takepid is alive,
+# or, from runners older than hl.takepid, hl.turn says interactive), `pending`
+# (minion take is waiting for the turn to end), `editing` (on hold for minion
+# edit), `-` (none) or `?` (host unreachable); queued counts the messages
+# waiting in its inbox (`?` when unknown). One round trip per host; a Coder
+# host's answer is reused for LIVE_CACHE_SECS so the list views stay cheap.
+LIVE_CACHE_SECS=15
+task_live() {  # [--fresh] <id>...
+  local fresh=0 id host hosts='' cache out at
+  [ "${1:-}" = --fresh ] && { fresh=1; shift; }
+  for id in "$@"; do
+    host=$(meta_get "$id" host)
+    case " $hosts " in *" $host "*) ;; *) hosts="$hosts $host" ;; esac
+  done
+  for host in $hosts; do
+    local args=() want=''
+    for id in "$@"; do
+      [ "$(meta_get "$id" host)" = "$host" ] || continue
+      args+=("$id" "$(meta_get "$id" task_dir)"); want="$want $id"
+    done
+    out=''; cache="$STATE_DIR/live.$host" at=0
+    [ -s "$cache" ] && at=$(sed -n '1s/^at \([0-9]*\)$/\1/p' "$cache")
+    if [ "$host" != local ] && [ "$fresh" = 0 ] && [ $(( $(now) - ${at:-0} )) -lt "$LIVE_CACHE_SECS" ]; then
+      out=$(sed 1d "$cache")
+      for id in $want; do printf '%s\n' "$out" | grep -q "^$id " || { out=''; break; }; done
+    fi
+    if [ -z "$out" ] && host_known "$host"; then
+      out=$(host_run "$host" "${args[@]}" 2>/dev/null <<'EOF'
+while [ $# -ge 2 ]; do
+  id=$1 t=$2; shift 2
+  take=- pid=$(cat "$t/hl.takepid" 2>/dev/null)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then take=live
+  elif [ -z "$pid" ] && [ "$(cat "$t/hl.turn" 2>/dev/null)" = interactive ]; then take=live
+  elif [ -f "$t/takeover" ]; then take=pending
+  elif [ -f "$t/editing" ]; then take=editing
+  fi
+  echo "$id $take $(ls "$t/inbox" 2>/dev/null | grep -c '\.msg$')"
+done
+EOF
+) || out=''
+      if [ "$host" != local ] && [ -n "$out" ]; then mkdir -p "$STATE_DIR"; printf 'at %s\n%s\n' "$(now)" "$out" > "$cache"; fi
+    fi
+    for id in $want; do
+      printf '%s\n' "$out" | grep -m 1 "^$id " || echo "$id ? ?"
+    done
+  done
+}
+
+# What a worker is doing right now, from its record and task_live's take:
+# headless, interactive, taken-over, take-pending, on-hold, or unknown (a
+# headless worker whose host can't be reached).
+live_mode() {  # <id> <take>
+  [ "$(meta_get "$1" mode)" = headless ] || { echo interactive; return; }
+  case "$2" in live) echo taken-over ;; pending) echo take-pending ;; editing) echo on-hold ;; '?') echo unknown ;; *) echo headless ;; esac
+}
+
+# One JSON object per task: its meta fields plus the last status line, its PRs,
+# and from task_live: `take` (live|pending|editing, "" for none or unknown) and
+# `queued` (messages waiting in its inbox; null when its host can't be reached).
 status_json() {
-  local id first=1
-  printf '['
+  local id first=1 ids='' live take q
   for id in $(task_ids); do
     [ "$(meta_get "$id" archived)" = 1 ] && [ -z "${MINION_ALL:-}" ] && continue
+    ids="$ids $id"
+  done
+  # shellcheck disable=SC2086
+  [ -n "$ids" ] && live=$(task_live $ids)
+  printf '['
+  for id in $ids; do
     [ $first = 1 ] || printf ','; first=0
+    take=$(printf '%s\n' "$live" | sed -n "s/^$id \([^ ]*\) .*/\1/p"); q=$(printf '%s\n' "$live" | sed -n "s/^$id [^ ]* //p")
+    case "$take" in live|pending|editing) ;; *) take='' ;; esac
+    case "$q" in ''|*[!0-9]*) q=null ;; esac
     jq -Rn --arg last "$(tail -n 1 "$TASKS_DIR/$id/status" 2>/dev/null)" --argjson prs "$(prs_json "$id")" \
-      '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)$")] | reduce .[] as $p ({}; .[$p.k] = $p.v) | .last_status = $last | .prs = $prs' \
+      --arg take "$take" --argjson queued "$q" \
+      '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)$")] | reduce .[] as $p ({}; .[$p.k] = $p.v)
+       | .last_status = $last | .prs = $prs | .take = $take | .queued = $queued' \
       < "$(meta_file "$id")"
   done
   printf ']\n'
 }
 
+# The sentence that says where a taken-over worker's messages are.
+queued_note() {  # <id> <queued> [you]
+  local n=$2 what who="the user exits" run=runs
+  [ "${3:-}" = you ] && { who="you exit"; run=run; }
+  case "$n" in 1) what="1 message waits" ;; ''|'?') what="messages wait" ;; *) what="$n messages wait" ;; esac
+  echo "$what in its inbox until $who its session (/exit or Ctrl-D in the agent) or $run: minion release $1"
+}
+
 cmd_status() {
-  local id ids state pr age
+  local id ids state pr age live take q mode
   [ "${1:-}" = --json ] && { status_json; return; }
   # The supervisor's agent and model as config sets them (the UIs show them).
   [ "${1:-}" = supervisor ] && { printf 'agent=%s\nmodel=%s\n' "$SUPERVISOR_AGENT" "$SUPERVISOR_MODEL"; return; }
   ids=$(task_ids)
   if [ -n "${1:-}" ]; then
     task_exists "$1" || die "no task $1"
-    cat "$(meta_file "$1")"
+    # The record, with `mode` saying what the worker is doing now (taken-over
+    # while someone has it in an interactive session), plus its waiting messages.
+    read -r _ take q <<EOF
+$(task_live --fresh "$1")
+EOF
+    mode=$(live_mode "$1" "$take")
+    sed "s/^mode=.*/mode=$mode/" "$(meta_file "$1")"
+    echo "queued=$q"
+    case "$mode" in
+      taken-over) echo "--- taken over: the user has $1 in an interactive session; $(queued_note "$1" "$q")" ;;
+      take-pending) echo "--- take-over pending: minion take is waiting for $1's current turn to end" ;;
+      on-hold) echo "--- on hold: the user is editing $1's worktree (minion edit); messages wait until the edit ends" ;;
+    esac
     if [ "$(pr_count "$1")" -gt 0 ]; then
       echo "--- PRs"
       task_prs "$1" | while read -r n url; do
@@ -334,13 +436,20 @@ cmd_status() {
     echo "--- recent status"; tail -n 10 "$TASKS_DIR/$1/status"; return
   fi
   [ -n "$ids" ] || { echo "no tasks"; return; }
-  printf '%-22s %-8s %-14s %-12s %-15s %-6s %s\n' TASK KIND PROJECT HOST STATE AGE PR
+  local shown=''
   for id in $ids; do
     [ "$(meta_get "$id" archived)" = 1 ] && [ -z "${MINION_ALL:-}" ] && continue
+    shown="$shown $id"
+  done
+  # shellcheck disable=SC2086
+  [ -n "$shown" ] && live=$(task_live $shown)
+  printf '%-22s %-8s %-14s %-12s %-15s %-6s %-12s %-4s %s\n' TASK KIND PROJECT HOST STATE AGE MODE MSGS PR
+  for id in $shown; do
     state=$(meta_get "$id" state); pr=$(prs_summary "$id")
     [ -n "$pr" ] || pr=$(meta_get "$id" review_pr)   # a review shows the PR it reviews
     age=$(( ($(now) - $(meta_get "$id" created)) / 60 ))m
-    printf '%-22s %-8s %-14s %-12s %-15s %-6s %s\n' "$id" "$(meta_get "$id" kind)" "$(meta_get "$id" project)" "$(meta_get "$id" host)" "$state" "$age" "$pr"
+    take=$(printf '%s\n' "$live" | sed -n "s/^$id \([^ ]*\) .*/\1/p"); q=$(printf '%s\n' "$live" | sed -n "s/^$id [^ ]* //p")
+    printf '%-22s %-8s %-14s %-12s %-15s %-6s %-12s %-4s %s\n' "$id" "$(meta_get "$id" kind)" "$(meta_get "$id" project)" "$(meta_get "$id" host)" "$state" "$age" "$(live_mode "$id" "$take")" "${q:-?}" "$pr"
   done
 }
 
@@ -459,7 +568,7 @@ EOF
 # Take over a headless worker: switch its pane to an interactive session on the
 # same conversation (after the current turn, or now with --now), then attach.
 cmd_take() {  # <id> [--now] [--print]
-  local id=${1:-} now=0 print=0 a host tdir t state
+  local id=${1:-} now=0 print=0 a host tdir t state live q
   task_exists "$id" || die "usage: minion take <id> [--now] [--print]"
   shift
   for a in "$@"; do case "$a" in --now) now=1 ;; --print) print=1 ;; *) die "take: unknown option $a" ;; esac; done
@@ -469,28 +578,46 @@ cmd_take() {  # <id> [--now] [--print]
     cmd_attach "$id" --write; return
   fi
   host_tmux_alive "$host" "minion-$id" || die "$id is not running (minion resume $id)"
-  state=$(host_run "$host" "$tdir" "$now" <<'EOF'
+  read -r _ live _ <<EOF
+$(task_live --fresh "$id")
+EOF
+  # Already taken over (someone detached without exiting): just go back in.
+  # Asking again would leave a `takeover` file behind, and exiting would then
+  # start a second take-over instead of handing the worker back.
+  if [ "$live" = live ]; then
+    echo "$id is already taken over; reattaching."
+  else
+    state=$(host_run "$host" "$tdir" "$now" <<'EOF'
 touch "$1/takeover"
 if [ "$2" = 1 ] && [ -s "$1/hl.pid" ]; then kill "$(cat "$1/hl.pid")" 2>/dev/null; fi
 cat "$1/hl.turn" 2>/dev/null
 EOF
 )
-  [ "$state" = running ] && [ "$now" = 0 ] && echo "waiting for $id's current turn to finish (Ctrl-C and rerun with --now to stop the turn)..."
-  t=0
-  while :; do
-    state=$(host_run "$host" "$tdir" <<'EOF'
+    [ "$state" = running ] && [ "$now" = 0 ] && echo "waiting for $id's current turn to finish (Ctrl-C and rerun with --now to stop the turn)..."
+    t=0
+    while :; do
+      state=$(host_run "$host" "$tdir" <<'EOF'
 [ -f "$1/takeover" ] && echo pending || cat "$1/hl.turn" 2>/dev/null
 EOF
 )
-    [ "$state" = interactive ] && break
-    sleep 1; t=$((t + 1))
-    [ $((t % 60)) = 0 ] && echo "still waiting ($t s)..."
-  done
-  log "take-over $id"
-  echo "$id is yours: exit the agent (/exit) to hand it back to minion; detaching (Ctrl-b d) keeps it in your hands until you run: minion release $id"
+      [ "$state" = interactive ] && break
+      sleep 1; t=$((t + 1))
+      [ $((t % 60)) = 0 ] && echo "still waiting ($t s)..."
+    done
+    log "take-over $id"
+  fi
+  echo "$id is yours until you end the take-over: exit the agent (/exit or Ctrl-D) or run minion release $id, and minion gets it back."
+  echo "Detaching (Ctrl-b d) does not end it: $id stays taken over and messages to it wait until you end it."
   if [ "$print" = 1 ] || [ ! -t 0 ]; then host_attach_cmd "$host" "minion-$id"; return 0; fi
   # shellcheck disable=SC2046
-  exec $(host_attach_cmd "$host" "minion-$id")
+  $(host_attach_cmd "$host" "minion-$id")
+  # Back here after a detach (or when the session ended): say what state it is in.
+  read -r _ live q <<EOF
+$(task_live --fresh "$id")
+EOF
+  if [ "$live" = live ]; then
+    echo "You detached; $id is still taken over and $(queued_note "$id" "$q" you). Go back in: minion take $id"
+  fi
 }
 
 # ---- minion edit: steer a headless worker by editing its worktree ----
@@ -717,6 +844,19 @@ echo "$(date +%s) working: new message after done" >> "$1"
 EOF
   fi
   worker_post "$id" "$text"
+  # A headless worker that someone has taken over (or holds for an edit) gets
+  # messages only when it is handed back: say so, so nobody waits on a reply.
+  if [ "$(meta_get "$id" mode)" = headless ]; then
+    local take q
+    read -r _ take q <<EOF
+$(task_live --fresh "$id")
+EOF
+    case "$take" in
+      live) echo "queued for $id: it is taken over, so $(queued_note "$id" "$q")"; return ;;
+      pending) echo "queued for $id: a take-over is starting, so it runs only after the user exits that session or runs: minion release $id"; return ;;
+      editing) echo "queued for $id: it is on hold while the user edits its worktree (minion edit); it runs when the edit ends"; return ;;
+    esac
+  fi
   echo "sent to $id"
 }
 
@@ -920,4 +1060,79 @@ cmd_done() {  # <id> [--discard]
     refuse:*) die "not cleaning up $id: ${verdict#refuse: } (use --discard only if that work should be thrown away)" ;;
     *) die "cleanup of $id failed: $verdict" ;;
   esac
+}
+
+# Bring back a task closed with `minion done`: recreate its worktree at the same
+# path (so the agent's conversation, which Claude and Codex key by folder, is
+# found again), restore its record, and resume the same conversation. The task
+# folder (brief, status, report, a headless runner's state) was kept by done.
+cmd_reopen() {  # <id>
+  local id=${1:-} host wt tdir out rc state from
+  [ -n "$id" ] && [ $# = 1 ] || die "usage: minion reopen <id>"
+  task_exists "$id" || die "cannot reopen $id: its records are gone (deleted by minion prune, or never existed)"
+  [ "$(meta_get "$id" archived)" = 1 ] || die "$id is not closed; nothing to reopen (if its session is gone: minion resume $id)"
+  host=$(meta_get "$id" host)
+  host_known "$host" || die "cannot reopen $id: its host $host is no longer registered"
+  wt=$(meta_get "$id" worktree); tdir=$(meta_get "$id" task_dir)
+  # The task folder and the conversation must both still be on the host.
+  out=$(host_run "$host" "$(meta_get "$id" agent)" "$(meta_get "$id" mode)" "$wt" "$tdir" "$(meta_get "$id" session_uuid)" <<'EOF'
+agent=$1 mode=$2 wt=$3 tdir=$4 sid=$5
+[ -f "$tdir/brief.md" ] || { echo "gone: its task folder $tdir is gone"; exit 0; }
+if [ "$mode" = headless ]; then
+  [ -s "$tdir/hl.started" ] || { echo "gone: its conversation never started"; exit 0; }
+  [ -s "$tdir/hl.sid" ] && sid=$(cat "$tdir/hl.sid")
+fi
+case "$agent" in
+  claude)
+    # Claude keeps conversations per folder: the path with non-alphanumerics as "-".
+    f="$HOME/.claude/projects/$(printf '%s' "$wt" | sed 's/[^a-zA-Z0-9]/-/g')/$sid.jsonl"
+    [ -f "$f" ] || { echo "gone: its Claude conversation $f is gone"; exit 0; } ;;
+  codex)
+    if [ "$mode" = headless ]; then
+      sid=$(cat "$tdir/hl.sid" 2>/dev/null)   # Codex's thread id, from its first turn
+      [ -n "$sid" ] && grep -rqsF -- "$sid" "$HOME/.codex/sessions" || { echo "gone: its Codex conversation ${sid:-(no thread id recorded)} is not in ~/.codex/sessions"; exit 0; }
+    else
+      grep -rqsF -- "\"cwd\":\"$wt\"" "$HOME/.codex/sessions" || { echo "gone: no Codex conversation for $wt in ~/.codex/sessions"; exit 0; }
+    fi ;;
+  script:*) [ "$mode" = headless ] || [ -f "$tdir/.resumable" ] || { echo "gone: its conversation is gone"; exit 0; } ;;
+  *) echo "gone: minion cannot resume a $agent conversation"; exit 0 ;;
+esac
+echo ok
+EOF
+) || die "cannot reopen $id: cannot reach its host $host"
+  case "$out" in ok) ;; gone:*) die "cannot reopen $id: ${out#gone: }" ;; *) die "cannot reopen $id: $out" ;; esac
+  # The worktree, at the same path: from the task's branch if it is still here or on
+  # the remote, a review's PR head fetched again, else a new branch from the base.
+  local clone; clone=$(meta_get "$id" clone)
+  [ -n "$clone" ] || clone="$(host_root "$host")/projects/$(meta_get "$id" project)"
+  out=$(host_run "$host" "$clone" "$wt" "$(meta_get "$id" branch)" "$(meta_get "$id" base)" "$(meta_get "$id" review_pr)" <<'EOF'
+clone=$1 wt=$2 branch=$3 base=$4 pr=$5
+[ -d "$clone/.git" ] || { echo "its project clone $clone is gone" >&2; exit 3; }
+[ -e "$wt" ] && { echo "$wt already exists" >&2; exit 3; }
+git -C "$clone" worktree prune 2>/dev/null
+git -C "$clone" fetch -q origin >&2 || true
+if git -C "$clone" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+  git -C "$clone" worktree add -q "$wt" "$branch" >&2 && echo "its branch $branch"
+elif git -C "$clone" rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
+  git -C "$clone" worktree add -q -b "$branch" "$wt" "origin/$branch" >&2 && echo "its branch $branch from the remote"
+elif [ -n "$pr" ]; then
+  git -C "$clone" fetch -q origin "+refs/pull/${pr##*/}/head:refs/heads/$branch" >&2 \
+    && git -C "$clone" worktree add -q "$wt" "$branch" >&2 && echo "the PR's head, fetched again"
+else
+  git -C "$clone" worktree add -q -b "$branch" "$wt" "origin/$base" >&2 && echo "a new branch $branch from origin/$base (the old one is gone)"
+fi
+EOF
+) && rc=0 || rc=$?
+  [ "$rc" = 0 ] && [ -n "$out" ] || die "cannot reopen $id: could not recreate its worktree on $host"
+  from=$out
+  # Its state as it was when closed (done records it as outcome; a PR's merged/closed too).
+  state=$(meta_get "$id" outcome)
+  case "$state" in starting|working|paused|needs-decision|blocked|pr|ready|done|failed|merged) ;; *) state=done ;; esac
+  meta_set "$id" archived 0; meta_set "$id" archived_at ''; meta_set "$id" outcome ''
+  meta_set "$id" branches ''; meta_set "$id" dead_alerted ''; meta_set "$id" auto_resumes 0
+  meta_set "$id" state "$state"
+  start_worker_session "$id" auto || die "reopened $id's worktree and record, but could not start its session; try: minion resume $id"
+  meta_set "$id" reopened_at "$(now)"
+  log "reopened $id ($state, worktree from $from)"
+  echo "reopened $id: worktree from $from; resumed its conversation (state: $state)"
 }

@@ -45,8 +45,23 @@ slack_mirror() {  # <id> <text>
   slack_post "$ch" "$ts" "$2" >/dev/null 2>&1 || warn "slack mirror failed for $id"
 }
 
+# A review bound to a thread in a shared channel (anything but a DM, whose ids
+# start with D) is quiet: its status lines are internal, and coworkers read that
+# thread. They go to the supervisor only, tagged so it knows nothing was posted;
+# the supervisor posts one result line there after the user approves it.
+slack_quiet() {  # <id>
+  local ch
+  [ "$(meta_get "$1" kind)" = review ] || return 1
+  ch=$(meta_get "$1" slack_channel); [ -n "$ch" ] && [ -n "$(meta_get "$1" slack_ts)" ] || return 1
+  case "$ch" in D*) return 1 ;; esac
+}
+
 forward_event() {  # <id> <state> <message>
   local id=$1 st=$2 msg=$3
+  if slack_quiet "$id"; then
+    sup_post "[$id] $st: $msg [quiet: not posted to the shared Slack thread $(meta_get "$id" slack_channel):$(meta_get "$id" slack_ts)]"
+    return 0
+  fi
   sup_post "[$id] $st: $msg"
   # Once minion has posted a task's final "finished" message, the worker's own
   # "done" line after it says nothing new, so it goes to the supervisor only.
@@ -104,6 +119,7 @@ handle_status_line() {  # <id> <line>
 
 watch_task() {  # <id>
   local id=$1 out header body alive hash unacked size off t rings last
+  task_start_in_progress "$id" && return 0
   out=$(poll_task_remote "$id") || { log "poll failed for $id"; return 0; }
   header=$(printf '%s\n' "$out" | sed '/^---$/q')
   body=$(printf '%s\n' "$out" | sed '1,/^---$/d')

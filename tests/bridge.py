@@ -134,6 +134,9 @@ def flag_prefers_live():
 REVIEW = {"CREV"}
 ROOTS = {("CREV", "500.1"): "Could someone review https://github.com/acme/api/pull/7 please?\nthanks"}
 BOUND[("CREV", "600.1")] = "w3"
+# Review tasks: rv8 bound to a thread in the shared review channel (quiet), rv9 to the owner's DM.
+BOUND[("CREV", "650.1")] = "rv8"
+BOUND[("D1", "210.1")] = "rv9"
 
 
 def review(text, user="USOMEONE", ch="CREV", etype="app_mention", **kw):
@@ -203,6 +206,14 @@ CASES = {
         "text": f"<@{ME}> review"}, ME, OWNER, set(), lambda c, t: "", lambda c, t: "") is None,
     "review-owner-unchanged": lambda: review(f"<@{ME}> hi", user=OWNER) == (("supervisor", "CREV:550.1 hi"), None)
         and review(f"<@{ME}> go on", user=OWNER, thread_ts="600.1") == (("w3", "go on"), None),
+    # Review decisions: answered in the owner's DM thread, straight to the review worker; a quiet
+    # shared thread takes nothing from others and nothing unmentioned, only the owner's @mention.
+    "review-dm-answer": lambda: dm("post: 1,3 (soften #3)", thread_ts="210.1") == ("rv9", "post: 1,3 (soften #3)")
+        and dm("post: none", thread_ts="210.1") == ("rv9", "post: none"),
+    "review-quiet-thread": lambda: review(f"<@{ME}> post: 1", thread_ts="650.1") == (None, None)
+        and review("post: 1", thread_ts="650.1", etype="message") == (None, None)
+        and review("post: 1", user=OWNER, thread_ts="650.1", etype="message") == (None, None)
+        and review(f"<@{ME}> post: none", user=OWNER, thread_ts="650.1") == (("rv8", "post: none"), None),
     "review-channels-parsed": lambda: bridge.parse_channels("C0123ABCD, #code-reviews  G0456EFGH,") == ["C0123ABCD", "code-reviews", "G0456EFGH"]
         and [bridge.is_channel_id(c) for c in ("C0123ABCD", "code-reviews", "G0456EFGH")] == [True, False, True],
 }

@@ -6,7 +6,10 @@
 #                     OPEN is not, whatever the worker last said
 #   ship, no PR       the worker's last report is done or failed
 #   research, review  the worker reported failed, or done with a report written
-# and a headless worker must not be in the middle of a turn. Cleanup itself
+# and a headless worker must not be in the middle of a turn. Finished research
+# tasks are kept anyway (listed as "kept (research, open until you close it)"):
+# they stay open until the user closes them (minion done <id>, the web page or
+# the TUI), or prune runs with --include-research. Cleanup itself
 # (minion done) still refuses uncommitted or unpushed ship work, so a wrong
 # verdict cannot lose work.
 #
@@ -60,7 +63,8 @@ EOF
   fi
 }
 
-# Sets VERDICT (finish|keep), REASON and PRSTATE for a task that is not cleaned up yet.
+# Sets VERDICT (finish|keep|kept), REASON and PRSTATE for a task that is not cleaned up yet.
+# kept: a finished research task, left open for the user unless PRUNE_RESEARCH=1.
 task_verdict() {  # <id>
   local id=$1 kind state probe turn report
   kind=$(meta_get "$id" kind); state=$(meta_get "$id" state)
@@ -100,6 +104,8 @@ EOF
   elif { [ "$kind" = research ] || [ "$kind" = review ]; } && [ "$state" = done ] && [ "$report" != 1 ]; then
     VERDICT=keep REASON="reported done but wrote no report"
   fi
+  [ "$VERDICT" = finish ] && [ "$kind" = research ] && [ "${PRUNE_RESEARCH:-0}" != 1 ] && VERDICT=kept
+  return 0
 }
 
 # Plans (and with apply=1 carries out) branch cleanup for a cleaned-up ship task:
@@ -168,15 +174,16 @@ echo "LOCAL $any_local"; echo "REMOTE $any_remote"
 EOF
 }
 
-cmd_prune() {  # [--yes] [--remote] [--older-than <days>]
+cmd_prune() {  # [--yes] [--remote] [--include-research] [--older-than <days>]
   local apply=0 days=$PRUNE_DAYS id out t cutoff host hosts='' n=0
-  PRUNE_REMOTE=0
+  PRUNE_REMOTE=0 PRUNE_RESEARCH=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes|-y) apply=1; shift ;;
       --remote) PRUNE_REMOTE=1; shift ;;
+      --include-research) PRUNE_RESEARCH=1; shift ;;
       --older-than) days=${2:-}; shift 2 || die "--older-than needs a number of days" ;;
-      *) die "usage: minion prune [--yes] [--remote] [--older-than <days>]" ;;
+      *) die "usage: minion prune [--yes] [--remote] [--include-research] [--older-than <days>]" ;;
     esac
   done
   case "$days" in ''|*[!0-9]*) die "--older-than needs a whole number of days" ;; esac
@@ -188,6 +195,10 @@ cmd_prune() {  # [--yes] [--remote] [--older-than <days>]
     [ "$(meta_get "$id" archived)" = 1 ] && continue
     task_verdict "$id"
     if [ "$VERDICT" = keep ]; then printf '  %-22s keep: %s\n' "$id" "$REASON"; continue; fi
+    if [ "$VERDICT" = kept ]; then
+      printf '  %-22s kept (research, open until you close it): %s; close it with minion done %s, or add --include-research\n' "$id" "$REASON" "$id"
+      continue
+    fi
     if [ "$apply" = 0 ]; then
       out=$(done_run "$id" 0 1 2>&1)
       case "$out" in
