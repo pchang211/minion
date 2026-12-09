@@ -52,6 +52,21 @@ warn() { printf 'minion: %s\n' "$*" >&2; }
 log() { mkdir -p "$STATE_DIR"; printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$STATE_DIR/minion.log"; }
 now() { date +%s; }
 
+# Opt-in timings (MINION_TUI_TIMING=1, to profile minion tui): one line per
+# measured step in state/tui-timing.log, or in the file MINION_TUI_TIMING names
+# when it is an absolute path. Mark a start with t0=${EPOCHREALTIME:-$SECONDS}
+# (no fork; bash 3.2 has no EPOCHREALTIME, so whole seconds there).
+timing_log() {  # <start mark> <what...>
+  case "${MINION_TUI_TIMING:-0}" in 0|'') return 0 ;; esac
+  local f=$MINION_TUI_TIMING start=$1 ms; shift
+  case "$start" in
+    *[!0-9]*) ms=$(( (${EPOCHREALTIME//[!0-9]/} - ${start//[!0-9]/}) / 1000 )) ;;
+    *) ms=$(( (SECONDS - start) * 1000 )) ;;
+  esac
+  case "$f" in /*) ;; *) mkdir -p "$STATE_DIR"; f="$STATE_DIR/tui-timing.log" ;; esac
+  printf '%s bash[%s] %6dms %s\n' "$(date '+%H:%M:%S')" "$$" "$ms" "$*" >> "$f"
+}
+
 need() { command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"; }
 
 valid_id() { case "$1" in ''|*[!a-z0-9-]*|-*) return 1 ;; *) return 0 ;; esac; }

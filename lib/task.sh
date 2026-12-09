@@ -322,27 +322,36 @@ EOF
 # edit), `-` (none) or `?` (host unreachable); queued counts the messages
 # waiting in its inbox (`?` when unknown). One round trip per host; a Coder
 # host's answer is reused for LIVE_CACHE_SECS so the list views stay cheap.
+# --fresh skips that cache; --cached takes a Coder host's last answer however
+# old and never connects (`?` without one), for a first look that must not
+# wait on coder ssh (minion tui's first paint).
 LIVE_CACHE_SECS=15
-task_live() {  # [--fresh] <id>...
-  local fresh=0 id host hosts='' cache out at
-  [ "${1:-}" = --fresh ] && { fresh=1; shift; }
-  for id in "$@"; do
+task_live() {  # [--fresh|--cached] <id>...
+  local fresh=0 cached=0 id h host dir hosts='' recs='' cache out at t0 how
+  case "${1:-}" in --fresh) fresh=1; shift ;; --cached) cached=1; shift ;; esac
+  for id in "$@"; do  # "<id> <host> <task dir>" lines, so each record is read once
     host=$(meta_get "$id" host)
+    recs="$recs$id $host $(meta_get "$id" task_dir)
+"
     case " $hosts " in *" $host "*) ;; *) hosts="$hosts $host" ;; esac
   done
   for host in $hosts; do
     local args=() want=''
-    for id in "$@"; do
-      [ "$(meta_get "$id" host)" = "$host" ] || continue
-      args+=("$id" "$(meta_get "$id" task_dir)"); want="$want $id"
-    done
-    out=''; cache="$STATE_DIR/live.$host" at=0
+    while read -r id h dir; do
+      [ "$h" = "$host" ] || continue
+      args+=("$id" "$dir"); want="$want $id"
+    done <<EOF
+$recs
+EOF
+    out=''; cache="$STATE_DIR/live.$host" at=0 t0=${EPOCHREALTIME:-$SECONDS} how=local
     [ -s "$cache" ] && at=$(sed -n '1s/^at \([0-9]*\)$/\1/p' "$cache")
-    if [ "$host" != local ] && [ "$fresh" = 0 ] && [ $(( $(now) - ${at:-0} )) -lt "$LIVE_CACHE_SECS" ]; then
-      out=$(sed 1d "$cache")
+    if [ "$host" != local ] && [ "$fresh" = 0 ] && { [ "$cached" = 1 ] || [ $(( $(now) - ${at:-0} )) -lt "$LIVE_CACHE_SECS" ]; }; then
+      [ -s "$cache" ] && out=$(sed 1d "$cache") how="cache, $(( $(now) - ${at:-0} ))s old"
       for id in $want; do printf '%s\n' "$out" | grep -q "^$id " || { out=''; break; }; done
+      [ -n "$out" ] || how="no usable cache"
     fi
-    if [ -z "$out" ] && host_known "$host"; then
+    if [ -z "$out" ] && { [ "$cached" = 0 ] || [ "$host" = local ]; } && host_known "$host"; then
+      [ "$host" = local ] || how="coder ssh"
       out=$(host_run "$host" "${args[@]}" 2>/dev/null <<'EOF'
 while [ $# -ge 2 ]; do
   id=$1 t=$2; shift 2
@@ -358,6 +367,7 @@ EOF
 ) || out=''
       if [ "$host" != local ] && [ -n "$out" ]; then mkdir -p "$STATE_DIR"; printf 'at %s\n%s\n' "$(now)" "$out" > "$cache"; fi
     fi
+    timing_log "$t0" "task_live $host: $(( ${#args[@]} / 2 )) task(s) via $how"
     for id in $want; do
       printf '%s\n' "$out" | grep -m 1 "^$id " || echo "$id ? ?"
     done
@@ -375,27 +385,43 @@ live_mode() {  # <id> <take>
 # One JSON object per task: its meta fields plus the last status line, its PRs,
 # and from task_live: `take` (live|pending|editing, "" for none or unknown) and
 # `queued` (messages waiting in its inbox; null when its host can't be reached).
+# One jq per task, which also builds its PRs ({n,url,state,branch,base}) from
+# the prs file and the record it already holds. --cached: task_live --cached (no coder ssh).
 status_json() {
-  local id first=1 ids='' live take q
+  local id first=1 ids='' live='' take q lid ltake lq prs t0
+  t0=${EPOCHREALTIME:-$SECONDS}
   for id in $(task_ids); do
     [ "$(meta_get "$id" archived)" = 1 ] && [ -z "${MINION_ALL:-}" ] && continue
     ids="$ids $id"
   done
   # shellcheck disable=SC2086
-  [ -n "$ids" ] && live=$(task_live $ids)
+  [ -n "$ids" ] && live=$(task_live ${1:+"$1"} $ids)
   printf '['
   for id in $ids; do
     [ $first = 1 ] || printf ','; first=0
-    take=$(printf '%s\n' "$live" | sed -n "s/^$id \([^ ]*\) .*/\1/p"); q=$(printf '%s\n' "$live" | sed -n "s/^$id [^ ]* //p")
+    take='' q=''
+    while read -r lid ltake lq; do [ "$lid" = "$id" ] && { take=$ltake q=$lq; break; }; done <<EOF
+$live
+EOF
     case "$take" in live|pending|editing) ;; *) take='' ;; esac
     case "$q" in ''|*[!0-9]*) q=null ;; esac
-    jq -Rn --arg last "$(tail -n 1 "$TASKS_DIR/$id/status" 2>/dev/null)" --argjson prs "$(prs_json "$id")" \
+    prs=$(prs_file "$id")
+    [ -s "$prs" ] || task_prs "$id" >/dev/null  # an older record's pr= becomes the prs file
+    [ -f "$prs" ] || prs=/dev/null
+    jq -Rn --arg last "$(tail -n 1 "$TASKS_DIR/$id/status" 2>/dev/null)" --rawfile prs "$prs" \
       --arg take "$take" --argjson queued "$q" \
       '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)$")] | reduce .[] as $p ({}; .[$p.k] = $p.v)
-       | .last_status = $last | .prs = $prs | .take = $take | .queued = $queued' \
+       | . as $m
+       | .last_status = $last
+       | .prs = [$prs | splits("\n") | capture("^\\s*(?<n>\\S+)\\s*(?<url>.*?)\\s*$")
+                 | {n: ((.n | tonumber?) // .n), url, state: ($m["pr\(.n)_state"] // ""),
+                    branch: ($m["pr\(.n)_branch"] // ""), base: ($m["pr\(.n)_base"] // "")}]
+       | .take = $take | .queued = $queued' \
       < "$(meta_file "$id")"
   done
   printf ']\n'
+  # shellcheck disable=SC2086
+  timing_log "$t0" "status --json${1:+ $1}: $(set -- $ids; echo $#) task(s)"
 }
 
 # The sentence that says where a taken-over worker's messages are.
@@ -408,7 +434,9 @@ queued_note() {  # <id> <queued> [you]
 
 cmd_status() {
   local id ids state pr age live take q mode
-  [ "${1:-}" = --json ] && { status_json; return; }
+  if [ "${1:-}" = --json ]; then
+    case "${2:-}" in ''|--cached) status_json ${2:+"$2"}; return ;; *) die "usage: minion status --json [--cached]" ;; esac
+  fi
   # The supervisor's agent and model as config sets them (the UIs show them).
   [ "${1:-}" = supervisor ] && { printf 'agent=%s\nmodel=%s\n' "$SUPERVISOR_AGENT" "$SUPERVISOR_MODEL"; return; }
   ids=$(task_ids)

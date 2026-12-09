@@ -109,12 +109,3 @@ EOF
   [ "$c" = 0 ] || printf ', %s closed' "$c"
   printf '\n'
 }
-
-prs_json() {  # <id> -> [{n,url,state,branch,base}]
-  local id=$1 n url
-  task_prs "$id" | while read -r n url; do
-    jq -cn --argjson n "$n" --arg url "$url" --arg state "$(meta_get "$id" "pr${n}_state")" \
-      --arg branch "$(meta_get "$id" "pr${n}_branch")" --arg base "$(meta_get "$id" "pr${n}_base")" \
-      '{n: $n, url: $url, state: $state, branch: $branch, base: $base}'
-  done | jq -sc .
-}

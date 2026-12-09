@@ -40,10 +40,11 @@ Supervisor commands
                                       review: reviews an open or merged GitHub PR (--pr; --task is optional)
                                       --summary: 2-3 sentences the UIs show, set once (default: the
                                       start of the task text)
-  minion status [<id>|supervisor|--json]
+  minion status [<id>|supervisor|--json [--cached]]
                                       list tasks, or one task's record (supervisor: its agent and model);
                                       MODE says taken-over while someone has a worker, MSGS counts
-                                      messages waiting for it
+                                      messages waiting for it; --cached never waits on coder ssh
+                                      (Coder workers' take-over state and messages as last seen)
   minion resume <id> [--fresh]        restart a worker whose session is gone
   minion send <id|supervisor> <text>  steer a worker (or message the supervisor); "-" reads stdin
   minion peek <id|supervisor> [n]     last n lines of a session's screen

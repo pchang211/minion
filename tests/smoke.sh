@@ -300,6 +300,7 @@ t("tui outside tmux runs the command on the terminal", tui.session_command(["att
 t("tui inside tmux opens a new window, quoted", tui.session_command(["attach", "a1"], True, "/my m", "/h") == ["tmux", "new-window", "-n", "a1", "env -u TMUX MINION_HOME=/h '/my m' attach a1"])
 t("tui inside tmux an edit window waits for Enter before it closes", tui.session_command(["edit", "a1"], True, "/m", "/h")[-1] == "env -u TMUX MINION_HOME=/h /m edit a1; printf '\\n%s' 'Press Enter to go back to minion tui.'; read _")
 t("tui inside tmux the new window prints the connecting line first", tui.session_command(["take", "a1"], True, "/m", "/h", "Connecting to x")[-1] == "printf '%s\\n' 'Connecting to x'; env -u TMUX MINION_HOME=/h /m take a1")
+t("tui timing log: off by default, a path as given, else state/tui-timing.log", (tui.timing_file("", tui.Path("/h")), tui.timing_file("0", tui.Path("/h")), tui.timing_file("/x/t.log", tui.Path("/h")), tui.timing_file("1", tui.Path("/h"))) == (None, None, tui.Path("/x/t.log"), tui.Path("/h/state/tui-timing.log")))
 conf = "# <name> coder:<workspace>\nbox coder:ws1\nodd ssh:x\n"
 t("tui reads transports like host_transport", [tui.host_transport(h, conf) for h in ("local", "box", "odd", "none")] == ["local", "coder:ws1", None, None])
 t("tui emoji: 💻 local, ☁️ Coder, letters without UTF-8", (tui.icon("local", True), tui.icon("remote", True), tui.icon("remote", False), tui.icon("unknown", True)) == ("💻", "☁️", "R", "?"))
@@ -372,7 +373,7 @@ PY
 while read -r res name; do if [ "$res" = ok ]; then pass "$name"; else fail "$name"; fi; done < "$T/tui-helpers"
 grep -q "^ok   tui PRs" "$T/tui-helpers" || { fail "tui helpers ran"; cat "$T/tui-helpers"; }
 tmux new-session -d -s tuitest -x 120 -y 30 "$(printf '%q ' "$M") tui"
-wait_for 10 'tmux capture-pane -p -t tuitest 2>/dev/null | grep -q "^ supervisor"'
+wait_for 10 'tmux capture-pane -p -t tuitest 2>/dev/null | grep -q "^minion · .* task(s), "'
 check "tui lists the supervisor and tasks, local ones with 💻 and their kind's badge" 'tmux capture-pane -p -t tuitest | grep -q "^ supervisor" && tmux capture-pane -p -t tuitest | grep -qE "^ (💻 🚢 |L  sh )t3 "'
 tmux capture-pane -p -t tuitest > "$T/tui.screen"
 check "tui shows the supervisor's agent and model" 'grep -q "│ Agent: script:" "$T/tui.screen" && grep -q "SUPERVISOR_AGENT)" "$T/tui.screen" && grep -q "agent default" "$T/tui.screen"'
@@ -403,8 +404,8 @@ json.dump([{"id": "w1", "kind": "ship", "host": "local", "mode": "headless", "st
            {"id": "w3", "kind": "research", "host": "local", "mode": "headless", "state": "working", "take": "editing", "queued": 0}], open(d + "/status.json", "w"))
 open(d + "/home/tasks/w1/status", "w").write("1765000000 working: " + "長い状態の行です、" * 15 + "\n1765000001 paused: I 🔬 looked ☁️ at it " + "word " * 40 + "\n")
 PY
-tmux new-session -d -s tuiwide -x 90 -y 30 "MINION_HOME=$(printf '%q' "$T/wide/home") MINION_BIN=$(printf '%q' "$T/wide/minion") python3 -I $(printf '%q' "$ROOT/tui/tui.py")"
-wait_for 10 'tmux capture-pane -p -t tuiwide 2>/dev/null | grep -q "^ supervisor"'
+tmux new-session -d -s tuiwide -x 90 -y 30 "MINION_TUI_TIMING=$(printf '%q' "$T/wide/timing.log") MINION_HOME=$(printf '%q' "$T/wide/home") MINION_BIN=$(printf '%q' "$T/wide/minion") python3 -I $(printf '%q' "$ROOT/tui/tui.py")"
+wait_for 10 'tmux capture-pane -p -t tuiwide 2>/dev/null | grep -q "^minion · .* task(s), "'
 tmux send-keys -t tuiwide Down
 wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "│ Summary: "'
 sleep 0.5
@@ -415,11 +416,24 @@ wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "TAKEN OVER · 3 messages
 sleep 0.5
 tmux capture-pane -p -t tuiwide > "$T/tui-take.screen"
 check "tui marks a taken-over task in its row (over a long id) and its detail, with the waiting count; an edit hold more quietly" 'grep -qE "^ .* taken-ove TAKEN \+3 paused +│" "$T/tui-take.screen" && grep -q "│  TAKEN OVER · 3 messages waiting" "$T/tui-take.screen" && grep -qE "^ .* w3 +edit working +│" "$T/tui-take.screen" && ! grep -q "(taken)" "$T/tui-take.screen" && python3 -I "$ROOT/tests/columns.py" "$T/tui-take.screen" │ 34'
+check "tui MINION_TUI_TIMING logs the first paint, each minion call and when tasks show" 'grep -q "ms first paint$" "$T/wide/timing.log" && grep -q "ms minion status --json (exit 0)$" "$T/wide/timing.log" && grep -qE "ms refresh \(cached\): 2 minion calls, [0-9]+ task\(s\)$" "$T/wide/timing.log" && grep -qE "ms tasks shown: [0-9]+ task\(s\)$" "$T/wide/timing.log"'
 tmux kill-session -t tuiwide
+# status --json --cached (the TUI's first look) never waits on coder ssh: a Coder
+# worker's live state comes from the cache however old, or is unknown.
+mkdir -p "$T/far/home/tasks/r1" "$T/far/bin" "$T/far/home/state"; echo "far coder:wsx" > "$T/far/home/hosts.conf"
+printf 'id=r1\nkind=ship\nhost=far\nstate=working\nmode=headless\ntask_dir=/nowhere/r1\n' > "$T/far/home/tasks/r1/meta"
+printf '#!/bin/sh\necho "$*" >> "%s"\necho "r1 - 2"\n' "$T/far/coder.calls" > "$T/far/bin/coder"; chmod +x "$T/far/bin/coder"
+FAR() { MINION_HOME="$T/far/home" PATH="$T/far/bin:$PATH" MINION_TUI_TIMING="$T/far/timing.log" "$M" status --json "$@"; }
+check "status --json --cached skips coder ssh and leaves the live state unknown" '[ "$(FAR --cached | jq -c ".[0] | [.take, .queued]")" = "[\"\",null]" ] && [ ! -e "$T/far/coder.calls" ]'
+check "status --json asks the Coder host and caches its answer" '[ "$(FAR | jq -c ".[0].queued")" = 2 ] && [ "$(grep -c . "$T/far/coder.calls")" = 1 ] && [ -s "$T/far/home/state/live.far" ]'
+printf 'at 1\nr1 - 5\n' > "$T/far/home/state/live.far"
+check "status --json --cached uses a stale cache rather than connecting" '[ "$(FAR --cached | jq -c ".[0].queued")" = 5 ] && [ "$(grep -c . "$T/far/coder.calls")" = 1 ]'
+check "status --json rejects unknown options" '! FAR --nope 2>/dev/null'
+check "MINION_TUI_TIMING logs each host's live-state lookup and status --json" 'grep -q "ms task_live far: 1 task(s) via no usable cache$" "$T/far/timing.log" && grep -q "ms task_live far: 1 task(s) via coder ssh$" "$T/far/timing.log" && grep -q "ms status --json --cached: 1 task(s)$" "$T/far/timing.log"'
 # m: write a message in $EDITOR (a script that adds a line, or fails) and send it
 printf '#!/bin/sh\n[ -e "%s" ] && exit 1\nfind "$1" -perm 600 > "%s"\necho "steer from the tui" >> "$1"\n' "$T/editor.fail" "$T/editor.perm" > "$T/editor.sh"; chmod +x "$T/editor.sh"
 tmux new-session -d -s tuimsg -x 120 -y 30 "env -u VISUAL EDITOR=$(printf '%q' "$T/editor.sh") $(printf '%q ' "$M") tui"
-wait_for 10 'tmux capture-pane -p -t tuimsg 2>/dev/null | grep -q "^ supervisor"'
+wait_for 10 'tmux capture-pane -p -t tuimsg 2>/dev/null | grep -q "^minion · .* task(s), "'
 check "tui footer lists m message" 'tmux capture-pane -p -t tuimsg | grep -q "m message"'
 tmux send-keys -t tuimsg m
 wait_for 10 'grep -q "^tui: steer from the tui$" "$MINION_HOME/sup-received.log" 2>/dev/null'
@@ -451,7 +465,7 @@ check "the web page marks take-overs with a pill in the list and the header: fil
 check "the web page has Close worker, confirmed, and Discard and close, which needs the id typed" 'grep -q "textContent: \"Close worker\"" "$T/page.html" && grep -q "confirm(\`Close \${id}? This stops the worker and removes its worktree.\`)" "$T/page.html" && grep -q "textContent: \"Discard and close…\"" "$T/page.html" && grep -q "typed.trim() !== id" "$T/page.html" && grep -q "if (!isSup) {" "$T/page.html"'
 # closing a worker from the terminal UI: x, y; refused; the id typed out discards
 tmux new-session -d -s tuiclose -x 160 -y 30 "$(printf '%q ' "$M") tui"
-wait_for 10 'tmux capture-pane -p -t tuiclose 2>/dev/null | grep -q "^ supervisor"'
+wait_for 10 'tmux capture-pane -p -t tuiclose 2>/dev/null | grep -q "^minion · .* task(s), "'
 check "tui footer lists x close" 'tmux capture-pane -p -t tuiclose | grep -q "x close"'
 tmux send-keys -t tuiclose x
 wait_for 5 'tmux capture-pane -p -t tuiclose | grep -q "the supervisor can.t be closed"'
@@ -554,7 +568,7 @@ kill $TAILPID 2>/dev/null; wait $TAILPID 2>/dev/null
 H1T="$MINION_HOME/host/tasks/h1/transcript.jsonl"; pkill -f "$H1T"   # the follow that killing minion tail leaves behind
 # the terminal UI shows a worker's output in less, following, and q stops the follow
 tmux new-session -d -s tuiless -x 120 -y 30 "$(printf '%q ' "$M") tui"
-wait_for 10 'tmux capture-pane -p -t tuiless 2>/dev/null | grep -q "^ supervisor"'
+wait_for 10 'tmux capture-pane -p -t tuiless 2>/dev/null | grep -q "^minion · .* task(s), "'
 N=$("$M" status --json | jq 'map(.id) | index("h1")'); for _ in $(seq 0 "$N"); do tmux send-keys -t tuiless j; done
 wait_for 10 'tmux capture-pane -p -t tuiless | grep -q "Mode: *headless"'
 tmux send-keys -t tuiless Enter

@@ -22,6 +22,10 @@ then a "Connecting to ☁️ ..." line explains the wait for Coder. Apart from `
 the TUI sends no messages and changes no task state itself; `x` changes it only
 through `minion done`.
 """
+import time
+
+STARTED = time.monotonic()  # before the other imports, for the timing log
+
 import curses
 import json
 import locale
@@ -33,7 +37,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unicodedata
 from pathlib import Path
 
@@ -62,9 +65,36 @@ SUPERVISOR = {"id": "supervisor", "state": ""}
 CTRL_RE = re.compile("[\x00-\x08\x0a-\x1f\x7f\x80-\x9f]")
 
 
+def timing_file(value, home):
+    """Where MINION_TUI_TIMING sends timings: an absolute path as given, any other
+    value but 0 to state/tui-timing.log (as timing_log in lib/common.sh), or None."""
+    if value in ("", "0"):
+        return None
+    return Path(value) if value.startswith("/") else home / "state" / "tui-timing.log"
+
+
+TIMING = timing_file(os.environ.get("MINION_TUI_TIMING", ""), HOME)
+
+
+def tlog(what, since):
+    """One timing line (MINION_TUI_TIMING): the milliseconds since `since`, a
+    time.monotonic() mark, and what took them. The minion commands the TUI runs
+    inherit MINION_TUI_TIMING and add their own lines (bash[pid]) to the file."""
+    if TIMING is None:
+        return
+    try:
+        TIMING.parent.mkdir(parents=True, exist_ok=True)
+        with TIMING.open("a") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} tui[{os.getpid()}] {(time.monotonic() - since) * 1000:6.0f}ms {what}\n")
+    except OSError:
+        pass
+
+
 def run(*args, timeout=30):
+    t = time.monotonic()
     p = subprocess.run([MINION, *args], capture_output=True, text=True, timeout=timeout,
                        env={**os.environ, "MINION_FROM": "tui"})
+    tlog(f"minion {' '.join(args[:2])} (exit {p.returncode})", t)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -534,6 +564,14 @@ class App:
         self.hosts_conf = ""
         self.supervisor = {}  # `minion status supervisor`: its agent and model
         self.icons = []  # emoji to paint after curses: (y, x, text, reverse)
+        # Refreshes run in a thread (see refresh_data), so the screen never waits on them.
+        self.loaded = False  # a refresh has brought the task list
+        self.lock = threading.Lock()
+        self.fetching = False
+        self.fetched = None  # a finished fetch() for the main loop to apply
+        self.again = False  # refresh once more when the running one ends
+        self.due = 0.0  # time.monotonic() of the next periodic refresh
+        self.back_at = None  # (when, what) on coming back from a command, for the timing log
         self.setup_colors()
         self.setup_emoji()
 
@@ -564,31 +602,53 @@ class App:
         except curses.error:
             pass
 
-    def refresh_data(self):
-        try:
-            self.hosts_conf = (HOME / "hosts.conf").read_text(errors="replace")
-        except OSError:
-            self.hosts_conf = ""
-        try:
-            code, out, err = run("status", "--json")
-            if code:
-                raise ValueError(err)
-            tasks = json.loads(out or "[]")
-            if not isinstance(tasks, list):
-                raise ValueError("not a list")
-        except (ValueError, OSError, subprocess.SubprocessError) as e:
-            first = (str(e).strip().splitlines() or ["?"])[0]
-            self.flash = clean(f"status failed: {first}")
+    def refresh_data(self, cached=False):
+        """Start a refresh in a thread; the main loop applies it when it ends (see
+        apply_fetched), so drawing and keys never wait on minion status, which takes
+        a coder ssh round trip when a Coder host's cache is stale. One runs at a
+        time: asked while one runs, another follows it. cached: Coder hosts'
+        live state as last seen, never connecting (the first paint)."""
+        if self.fetching:
+            self.again = True
             return
-        self.tasks = [t for t in tasks if isinstance(t, dict)]
-        try:
-            code, out, _ = run("status", "supervisor")
-            self.supervisor = parse_record(out) if code == 0 else {}
-        except (OSError, subprocess.SubprocessError):
-            self.supervisor = {}
-        self.rows = build_rows(self.tasks)
-        if self.selected() is None:
-            self.sel = "supervisor"
+        self.fetching = True
+
+        def work():
+            try:
+                got = fetch(cached)
+            except Exception as e:  # never leave self.fetching set
+                got = {"started": 0, "hosts_conf": self.hosts_conf, "error": f"{type(e).__name__}: {e}"}
+            with self.lock:
+                self.fetched = got
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_fetched(self):
+        """Apply a finished refresh, if there is one; True when there was."""
+        with self.lock:
+            got, self.fetched = self.fetched, None
+        if got is None:
+            return False
+        self.fetching = False
+        self.due = time.monotonic() + REFRESH_MS / 1000
+        self.hosts_conf = got["hosts_conf"]
+        if "error" in got:
+            self.flash = clean(f"status failed: {got['error']}")
+        else:
+            first = not self.loaded
+            self.tasks, self.supervisor, self.loaded = got["tasks"], got["supervisor"], True
+            self.rows = build_rows(self.tasks)
+            if self.selected() is None:
+                self.sel = "supervisor"
+            if first:
+                tlog(f"tasks shown: {len(self.tasks)} task(s)", STARTED)
+        if self.back_at and got["started"] >= self.back_at[0]:
+            tlog(f"back from minion {self.back_at[1]}: fresh data", self.back_at[0])
+            self.back_at = None
+        if self.again:
+            self.again = False
+            self.refresh_data()
+        return True
 
     def transport(self, task):
         return host_transport(str(task.get("host", "")), self.hosts_conf)
@@ -656,7 +716,8 @@ class App:
             self.scr.refresh()
             return
         n = len(self.tasks)
-        self.put(0, 0, f"minion · {n} task(s), {live_count(self.tasks)} active", curses.A_BOLD)
+        title = f"{n} task(s), {live_count(self.tasks)} active" if self.loaded else "loading tasks…" if self.emoji else "loading tasks..."
+        self.put(0, 0, f"minion · {title}", curses.A_BOLD)
         list_w = w if w < 80 else LIST_W
         body = h - 2
         i = self.index()
@@ -698,7 +759,7 @@ class App:
         row = self.selected() or SUPERVISOR
         head, body = [], []  # (label, where for an icon or None, text, attr)
         if row["id"] == "supervisor":
-            for t in (["No tasks."] if not self.tasks else []) + ["supervisor · Enter to talk to it"]:
+            for t in (["No tasks."] if self.loaded and not self.tasks else []) + ["supervisor · Enter to talk to it"]:
                 head += [("", None, s, curses.A_BOLD) for s in wrap(t, width)]
             if self.supervisor:
                 head += [("", None, s, 0) for s in wrap(clean("Agent: " + agent_mark(self.supervisor.get("agent"), self.emoji)
@@ -897,13 +958,18 @@ class App:
             self.flash = clean(f"report failed: {e}")
 
     def back(self, code, err, args):
-        """Coming back from a command: redraw, say if it failed, refresh."""
+        """Coming back from a command: redraw (with the data from before at once),
+        say if it failed, refresh."""
+        self.apply_fetched()  # a refresh that ended while we were away
+        self.back_at = (time.monotonic(), args[0])
         self.scr.clear()
         self.scr.refresh()
         if code:
             last = (err.strip().splitlines() or [""])[-1]
             self.flash = clean(f"minion {' '.join(args)} failed ({code}){': ' + last if last else ''}")
         self.refresh_data()
+        self.draw()
+        tlog(f"back from minion {args[0]}: redrawn", self.back_at[0])
 
     def loop(self):
         try:
@@ -911,13 +977,28 @@ class App:
         except curses.error:
             pass
         self.scr.keypad(True)
-        self.scr.timeout(REFRESH_MS)
-        self.refresh_data()
+        # First paint at once, the task list as soon as it can be read without
+        # coder ssh, then a full refresh (Coder workers' live state).
+        self.refresh_data(cached=True)
+        self.again = True
+        painted = False
+        redraw = True
         while True:
-            self.draw()
+            if self.apply_fetched():
+                redraw = True
+            if redraw:
+                self.draw()
+                if not painted:
+                    painted = True
+                    tlog("first paint", STARTED)
+            redraw = True
+            # Wake soon while a refresh runs, to show it; otherwise when the next is due.
+            self.scr.timeout(100 if self.fetching else max(1, int((self.due - time.monotonic()) * 1000)))
             key = self.scr.getch()
             if key == -1:
-                self.refresh_data()
+                redraw = False
+                if not self.fetching and time.monotonic() >= self.due:
+                    self.refresh_data()
                 continue
             if key == curses.KEY_RESIZE:
                 continue
@@ -953,6 +1034,36 @@ class App:
                 self.enter_session(args)
 
 
+def fetch(cached=False):
+    """What a refresh reads (in a thread, so no curses here): hosts.conf, `minion
+    status --json` (--cached: see refresh_data) and `minion status supervisor`.
+    A dict of when it started, hosts_conf, and tasks and supervisor or error."""
+    t0 = time.monotonic()
+    got = {"started": t0}
+    try:
+        got["hosts_conf"] = (HOME / "hosts.conf").read_text(errors="replace")
+    except OSError:
+        got["hosts_conf"] = ""
+    try:
+        code, out, err = run("status", "--json", *(["--cached"] if cached else []))
+        if code:
+            raise ValueError(err)
+        tasks = json.loads(out or "[]")
+        if not isinstance(tasks, list):
+            raise ValueError("not a list")
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        got["error"] = (str(e).strip().splitlines() or ["?"])[0]
+        return got
+    got["tasks"] = [t for t in tasks if isinstance(t, dict)]
+    try:
+        code, out, _ = run("status", "supervisor")
+        got["supervisor"] = parse_record(out) if code == 0 else {}
+    except (OSError, subprocess.SubprocessError):
+        got["supervisor"] = {}
+    tlog(f"refresh{' (cached)' if cached else ''}: 2 minion calls, {len(got['tasks'])} task(s)", t0)
+    return got
+
+
 def wait_through_ctrl_c(p):
     """Wait for a child on this terminal. Ctrl-C goes to it (less uses it to stop
     following), so it must not end the TUI."""
@@ -984,7 +1095,9 @@ def view_output(tail_argv, less_argv):
         tail.stdout.close()
     wait_through_ctrl_c(less)
     ended = tail.poll()  # the output command ended by itself (an error, or a snapshot)
+    t = time.monotonic()
     stop_group(tail)
+    tlog("less closed: output command stopped", t)
     if ended and ended > 0 and ended != 128 + signal.SIGPIPE:  # not cut off by less quitting
         return ended, "see its output"
     return 0, ""
