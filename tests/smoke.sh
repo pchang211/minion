@@ -1099,6 +1099,28 @@ check "headless Codex turns carry it as developer instructions, read when the tu
 check "interactive workers get it too" 'LIB eval "AGENT_BRIEF_FILE=$T/brief.md agent_launch_cmd claude U x go" | grep -q -- "--append-system-prompt-file"'
 check "the supervisor does not" '! LIB agent_start_cmd auto claude U "" a b | grep -q -- "append-system-prompt"'
 
+# Review workers may post their review: Claude gets allow rules scoped to the PR (the auto-mode classifier can't refuse it)
+SETTINGS() {  # <launch command>: print its --settings JSON
+  eval "set -- $1"; while [ $# -gt 0 ]; do [ "$1" = --settings ] && { printf '%s' "$2"; return; }; shift; done
+}
+for k in ship research review; do
+  mkdir -p "$MINION_HOME/tasks/pp$k" "$T/pptask$k"
+  printf 'id=pp%s\nkind=%s\nproject=demo\nhost=local\nagent=claude\nmode=interactive\nsession_uuid=U\nworktree=%s\ntask_dir=%s\nstate=working\ncreated=1\n' "$k" "$k" "$T" "$T/pptask$k" > "$MINION_HOME/tasks/pp$k/meta"
+done
+echo "review_pr=https://github.com/owner/repo/pull/123" >> "$MINION_HOME/tasks/ppreview/meta"
+sed 's/^mode=interactive$/mode=headless/' "$MINION_HOME/tasks/ppreview/meta" > "$T/pphl.meta"
+mkdir -p "$MINION_HOME/tasks/pphl"; sed 's/^id=ppreview$/id=pphl/' "$T/pphl.meta" > "$MINION_HOME/tasks/pphl/meta"
+PPOUT="$T/pp.out" LIB eval '
+  agent_trust() { :; }; host_write() { if [ "${2##*/}" = runner.env ]; then cat >> "$PPOUT.hl"; else cat >/dev/null; fi; }
+  host_run() { cat >/dev/null; printf "%s\n" "$5" > "$PPOUT.$2"; }
+  for k in ship research review hl; do start_worker_session pp$k fresh; done'
+check "a Claude review worker starts with allow rules for posting a COMMENT review and replies on its PR only" 'S=$(SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")"); printf "%s" "$S" | python3 -c "import json,sys; d=json.load(sys.stdin); a=d[\"permissions\"][\"allow\"]; assert d[\"editorMode\"]==\"normal\"; assert \"Bash(gh api repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api -X POST repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api repos/owner/repo/pulls/123/comments/*/replies *)\" in a; assert \"Bash(gh pr review https://github.com/owner/repo/pull/123 --comment *)\" in a; assert \"Bash(gh pr comment https://github.com/owner/repo/pull/123 *)\" in a; assert \"Edit(/$T/pptaskreview/review-*.json)\" in a; assert all(\"pulls/123\" in r or \"pull/123\" in r or r.startswith(\"Edit(\") for r in a)"'
+check "... nothing broader: no blanket gh rule, no approve or request-changes" 'SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")" | python3 -c "import json,sys; a=json.load(sys.stdin)[\"permissions\"][\"allow\"]; assert len(a)==9; assert not any(r in (\"Bash(gh *)\", \"Bash(gh api *)\", \"Bash(gh pr *)\") or \"approve\" in r or \"request\" in r for r in a)"'
+check "... headless review turns (and take-over) carry them too" '(. "$T/pp.out.hl"; for c in "$HL_FIRST" "$HL_NEXT" "$HL_TAKE"; do SETTINGS "$c" | grep -q "pulls/123/reviews" || exit 1; done)'
+check "ship and research workers get no allow rules" '[ -s "$T/pp.out.minion-ppresearch" ] && ! grep -q permissions "$T/pp.out.minion-ppship" && ! grep -q permissions "$T/pp.out.minion-ppresearch" && grep -q editorMode "$T/pp.out.minion-ppship"'
+check "with AGENT_VIM=1 a review worker still gets its allow rules" 'LIB eval "AGENT_VIM=1 AGENT_REVIEW_PR=https://github.com/owner/repo/pull/123 agent_launch_cmd claude U x go" > "$T/pp.vim"; SETTINGS "$(cat "$T/pp.vim")" | grep -q "pulls/123/reviews" && ! grep -q editorMode "$T/pp.vim"'
+check "the review brief says posting is authorized, as a COMMENT, and how to report a refused post" 'grep -q "^\*\*Posting is authorized.\*\*" "$ROOT/templates/dod-review.md" && grep -q "never APPROVE or REQUEST_CHANGES" "$ROOT/templates/dod-review.md" && grep -q "posting the review was refused by .*the review is ready in {{TASK_DIR}}/review-<k>.json" "$ROOT/templates/dod-review.md"'
+
 # The PR limit, and PRs from someone else's branch
 mkdir -p "$T/cptask/inbox/handled" "$MINION_HOME/tasks/cp1"
 printf 'id=cp1\nkind=ship\nproject=demo\nhost=local\nmode=headless\nbranch=minion/cp1\nbase=main\nworktree=%s\ntask_dir=%s\nstate=working\ncreated=1\n' "$T/mswt" "$T/cptask" > "$MINION_HOME/tasks/cp1/meta"

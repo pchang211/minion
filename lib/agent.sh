@@ -21,13 +21,46 @@ _model_flag() {  # <agent> <model>
   case "$1" in claude) printf ' --model %s' "$(shq "$2")" ;; codex) printf ' -m %s' "$(shq "$2")" ;; esac
 }
 
+_json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"; }
+
+# Claude permission rules that let a review worker post its review without the
+# auto-mode classifier second-guessing it: posting a COMMENT review on that one
+# PR (and replies on it) is what the user set the task up to do. Allow rules
+# resolve before the classifier. Scoped to the reviewed PR and to the draft files
+# in the task folder; nothing else changes. Set AGENT_REVIEW_PR (the PR URL) and
+# AGENT_TASK_DIR (start_worker_session does, for review tasks only).
+_review_allow() {
+  local url=${AGENT_REVIEW_PR:-} r n ep rules='' x
+  [ -n "$url" ] || return 0
+  r=${url#https://github.com/}; r=${r%/pull/*}; n=${url##*/}; ep="repos/$r/pulls/$n"
+  for x in \
+    "Bash(gh api $ep/reviews *)" \
+    "Bash(gh api -X POST $ep/reviews *)" \
+    "Bash(gh api --method POST $ep/reviews *)" \
+    "Bash(gh api $ep/comments/*/replies *)" \
+    "Bash(gh api -X POST $ep/comments/*/replies *)" \
+    "Bash(gh api --method POST $ep/comments/*/replies *)" \
+    "Bash(gh pr review $url --comment *)" \
+    "Bash(gh pr comment $url *)" \
+    ${AGENT_TASK_DIR:+"Edit(/$AGENT_TASK_DIR/review-*.json)"}; do
+    rules="$rules${rules:+,}$(_json_str "$x")"
+  done
+  printf '"permissions":{"allow":[%s]}' "$rules"
+}
+
 # Flags every unattended session gets. minion types one-line doorbells into
 # panes, so vim keybindings are off unless AGENT_VIM=1 (in vim normal mode the
 # doorbell would run as vim commands). Codex also skips its startup update
-# prompt, which would otherwise wait for a key press.
+# prompt, which would otherwise wait for a key press. Review workers running
+# Claude also get the allow rules above (Codex runs without approvals or a
+# sandbox under the default CODEX_FLAGS, so it needs nothing extra).
 _session_flags() {  # <agent>
+  local s='' allow
   case "$1" in
-    claude) [ "${AGENT_VIM:-0}" = 1 ] || printf ' --settings %s' "$(shq '{"editorMode":"normal"}')" ;;
+    claude)
+      [ "${AGENT_VIM:-0}" = 1 ] || s='"editorMode":"normal"'
+      allow=$(_review_allow); [ -n "$allow" ] && s="$s${s:+,}$allow"
+      [ -z "$s" ] || printf ' --settings %s' "$(shq "{$s}")" ;;
     codex)
       printf ' -c check_for_update_on_startup=false'
       [ "${AGENT_VIM:-0}" = 1 ] || printf ' -c tui.vim_mode_default=false' ;;
