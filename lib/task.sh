@@ -467,7 +467,11 @@ EOF
     fi
     echo "--- recent status"; tail -n 10 "$TASKS_DIR/$1/status"; return
   fi
-  [ -n "$ids" ] || { echo "no tasks"; return; }
+  local slack=''
+  if [ "$SLACK_ENABLED" = 1 ]; then   # a line only when the bridge is not healthy
+    slack=$(slack_bridge_health); case "$slack" in ok*) slack='' ;; *) slack=${slack#*$(printf '\t')} ;; esac
+  fi
+  [ -n "$ids" ] || { echo "no tasks"; [ -z "$slack" ] || echo "$slack"; return; }
   local shown=''
   for id in $ids; do
     [ "$(meta_get "$id" archived)" = 1 ] && [ -z "${MINION_ALL:-}" ] && continue
@@ -483,6 +487,7 @@ EOF
     take=$(printf '%s\n' "$live" | sed -n "s/^$id \([^ ]*\) .*/\1/p"); q=$(printf '%s\n' "$live" | sed -n "s/^$id [^ ]* //p")
     printf '%-22s %-8s %-14s %-12s %-15s %-6s %-12s %-4s %s\n' "$id" "$(meta_get "$id" kind)" "$(meta_get "$id" project)" "$(meta_get "$id" host)" "$state" "$age" "$(live_mode "$id" "$take")" "${q:-?}" "$pr"
   done
+  [ -z "$slack" ] || echo "$slack"
 }
 
 cmd_peek() {  # <id> [lines]

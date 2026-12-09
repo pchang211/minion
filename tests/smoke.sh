@@ -1068,6 +1068,15 @@ check "the final message names a single-PR task's PR the same way" '[ "$(LIB sla
 
 # Slack inbound routing (slack/bridge.py, offline): DMs count in full; elsewhere only @mentions, once
 BR() { python3 -I "$ROOT/tests/bridge.py" "$@"; }
+# The bridge's watchdog (fake client and clock) and the session's restart loop
+check "the Slack bridge's watchdog checks quietly while connected" 'BR watchdog-steady watchdog-health-merges'
+check "... reconnects with backoff after a drop, logging and recording both" 'BR watchdog-reconnects'
+check "... reconnects after the machine slept, even when the socket looks open" 'BR watchdog-wake watchdog-wake-fails'
+check "... gives up and exits non-zero after minutes without a connection" 'BR watchdog-gives-up'
+mkdir -p "$T/fakebr/slack"
+printf 'import os, sys\nf = os.path.join(os.path.dirname(sys.argv[0]), "n")\nn = int(open(f).read()) + 1 if os.path.exists(f) else 1\nopen(f, "w").write(str(n))\nsys.exit(3 if n < 3 else 0)\n' > "$T/fakebr/slack/bridge.py"
+BRLOOP=$(MINION_HOME="$T/fakebr/home" MINION_ROOT="$ROOT" bash -c '. "$MINION_ROOT/lib/common.sh"; . "$MINION_ROOT/lib/slack.sh"; mkdir -p "$STATE_DIR"; MINION_ROOT=$1 SLACK_PYTHON=python3 SLACK_RESTART_SECS=0 slack_bridge_loop' _ "$T/fakebr")
+check "the Slack session runs the bridge again each time it exits non-zero" 'bash -c "${BRLOOP%; exec bash -l}" >/dev/null && [ "$(cat "$T/fakebr/slack/n")" = 3 ] && [ "$(grep -c "bridge exited (3); restarting in 0s" "$T/fakebr/home/state/slack.log")" = 2 ]'
 check "the Slack bridge handles every owner DM: top level and threads to the supervisor" 'BR dm-top dm-thread-unbound'
 check "... a DM in a worker's thread steers it, and sup reaches the supervisor" 'BR dm-bound dm-bound-sup dm-mention-ignored-as-app-mention'
 check "outside DMs, a reply in a worker's thread without a mention is ignored" 'BR bound-no-mention private-bound-no-mention mpim-no-mention channel-no-mention'
@@ -1226,6 +1235,19 @@ printf 'SLACK_ENABLED=1\nSLACK_OWNER_ID=U1\nSLACK_PYTHON=%s\n' "$V/nopython" >> 
 check "minion up checks the Slack bridge's python before starting anything" '! MV up > "$V/up.2" 2>&1 && grep -q "cannot import slack_sdk" "$V/up.2" && ! TMUX_TMPDIR="$V/tmux" tmux has-session -t minion-supervisor 2>/dev/null'
 check "so does minion doctor" 'MV doctor local 2>&1 | grep -q "FAIL  Slack is enabled but $V/nopython cannot import slack_sdk"'
 check "minion up rejects unknown options" 'MV up --bogus 2>&1 | grep -q "usage: minion up"'
+# The bridge's health (state/slack.health, written by its watchdog) in doctor and status
+check "minion doctor says when the Slack bridge is not running" 'MV doctor local 2>&1 | grep -q "WARN  the Slack bridge is not running"'
+TMUX_TMPDIR="$V/tmux" tmux new-session -d -s minion-slack "sleep 600"
+NOW=$(date +%s)
+printf 'state=connected\nchecked=%s\nlast_connected=%s\n' "$NOW" $((NOW - 600)) > "$O/state/slack.health"
+check "minion doctor shows a connected bridge" 'MV doctor local 2>&1 | grep -q "ok    the Slack bridge is connected (for 10m)"'
+check "minion status says nothing about a healthy bridge" '! MV status 2>&1 | grep -q "Slack bridge"'
+printf 'state=disconnected\nchecked=%s\nlast_connected=%s\nlast_disconnect=%s\n' "$NOW" $((NOW - 600)) $((NOW - 180)) > "$O/state/slack.health"
+check "minion doctor fails a disconnected bridge" 'MV doctor local 2>&1 | grep -q "FAIL  the Slack bridge is disconnected (for 3m; last connected 10m ago)"'
+check "minion status shows it too" 'MV status 2>&1 | grep -q "^the Slack bridge is disconnected (for 3m"'
+printf 'state=connected\nchecked=%s\nlast_connected=%s\n' $((NOW - 600)) $((NOW - 900)) > "$O/state/slack.health"
+check "minion doctor doubts a bridge that stopped checking in" 'MV doctor local 2>&1 | grep -q "WARN  the Slack bridge last checked its connection 10m ago"'
+TMUX_TMPDIR="$V/tmux" tmux kill-session -t minion-slack 2>/dev/null; rm -f "$O/state/slack.health"
 
 WS() { PATH="$V/cbin:$PATH" HOME="$V/ws-hcws" MINION_HOME="$V/ws-hcws/mh" TMUX_TMPDIR="$V/tmux" CODER_WORKSPACE_NAME=hcws "$M" "$@"; }
 WS home export --moving-to laptop --out "$V/back.tgz" > "$V/back.1" 2>&1; rc=$?

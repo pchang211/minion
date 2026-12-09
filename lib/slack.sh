@@ -28,6 +28,11 @@ slack_post() {  # <channel> <thread_ts|-|''> <text> [blocks-json] -> prints ts
   slack_api chat.postMessage "$body" | jq -r .ts
 }
 
+slack_bridge_loop() {  # the Slack session's command: run the bridge, restart it when it exits non-zero
+  local log; log=$(shq "$STATE_DIR/slack.log")
+  printf '%s' "until ${SLACK_PYTHON:-python3} $(shq "$MINION_ROOT/slack/bridge.py"); do rc=\$?; echo \"\$(date +%Y-%m-%dT%H:%M:%S) bridge exited (\$rc); restarting in ${SLACK_RESTART_SECS:-30}s\" | tee -a $log; sleep ${SLACK_RESTART_SECS:-30}; done; exec bash -l"
+}
+
 slack_dm_channel() {
   [ -s "$STATE_DIR/slack.dm" ] || die "owner DM unknown; start the bridge once (minion up) so it can open the DM"
   cat "$STATE_DIR/slack.dm"
@@ -89,4 +94,34 @@ cmd_slack() {
       ;;
     *) die "usage: minion slack reply|post|thread|ask-merge ..." ;;
   esac
+}
+
+# The bridge's connection, from the state/slack.health file its watchdog writes every
+# check (slack/bridge.py): state=starting|connected|disconnected|down, checked=, last_connected=,
+# last_disconnect= (epoch seconds). Prints one "ok|warn|fail<TAB>text" line.
+SLACK_HEALTH_STALE=${SLACK_HEALTH_STALE:-120}   # seconds without a check before "connected" is doubted
+slack_bridge_health() {
+  local f="$STATE_DIR/slack.health" state checked lc ld t
+  if ! tmux has-session -t "$SLACK_SESSION" 2>/dev/null; then
+    printf 'warn\tthe Slack bridge is not running (minion up starts it)\n'; return
+  fi
+  [ -s "$f" ] || { printf 'warn\tthe Slack bridge has not reported its connection yet (see state/slack.log)\n'; return; }
+  state=$(sed -n 's/^state=//p' "$f"); checked=$(sed -n 's/^checked=//p' "$f")
+  lc=$(sed -n 's/^last_connected=//p' "$f"); ld=$(sed -n 's/^last_disconnect=//p' "$f")
+  t=$(now)
+  case "$state" in
+    connected)
+      if [ $((t - ${checked:-0})) -gt "$SLACK_HEALTH_STALE" ]; then
+        printf 'warn\tthe Slack bridge last checked its connection %s ago (stuck? see state/slack.log)\n' "$(slack_ago "$checked" "$t")"
+      else printf 'ok\tthe Slack bridge is connected (for %s)\n' "$(slack_ago "$lc" "$t")"; fi ;;
+    starting) printf 'warn\tthe Slack bridge is starting (see state/slack.log)\n' ;;
+    *) printf 'fail\tthe Slack bridge is disconnected (for %s; last connected %s ago): it keeps retrying and restarts itself; see state/slack.log\n' \
+         "$(slack_ago "$ld" "$t")" "$(slack_ago "$lc" "$t")" ;;
+  esac
+}
+
+slack_ago() {  # <epoch> <now> -> "3m", "2h", "?"
+  case "$1" in ''|*[!0-9]*) echo '?'; return ;; esac
+  local s=$(($2 - $1))
+  if [ $s -lt 120 ]; then echo "${s}s"; elif [ $s -lt 7200 ]; then echo "$((s / 60))m"; else echo "$((s / 3600))h"; fi
 }
