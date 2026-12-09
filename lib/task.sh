@@ -87,6 +87,9 @@ start_worker_session() {  # <id> <fresh|auto>
   tdir=$(meta_get "$id" task_dir); wt=$(meta_get "$id" worktree)
   fresh_p="Read $tdir/brief.md and follow it exactly. It is your complete task."
   resume_p="minion restarted your session. Re-read $tdir/brief.md, handle any files left in $tdir/inbox/, and continue where you left off."
+  # Review workers may post to their PR without the auto-mode classifier's say (see _review_allow).
+  local AGENT_REVIEW_PR='' AGENT_TASK_DIR=''
+  if [ "$(meta_get "$id" kind)" = review ]; then AGENT_REVIEW_PR=$(meta_get "$id" review_pr) AGENT_TASK_DIR=$tdir; fi
   if [ "$(meta_get "$id" mode)" = headless ]; then
     # The runner and its settings live in the task folder on the worker's host.
     host_write "$(meta_get "$id" host)" "$tdir/runner.sh" < "$MINION_ROOT/lib/host-runner.sh" || return 1
