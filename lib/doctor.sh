@@ -46,7 +46,7 @@ doctor_projects() {  # <host> -> names of projects whose default host it is
 
 # Checks on the machine running minion itself.
 doctor_control() {
-  local c out
+  local c out m
   out=$(
     for c in tmux git jq; do
       if command -v "$c" >/dev/null 2>&1; then printf 'ok\t%s: %s\n' "$c" "$(command -v "$c")"
@@ -61,6 +61,14 @@ doctor_control() {
       if command -v coder >/dev/null 2>&1; then printf 'ok\tcoder: %s\n' "$(command -v coder)"
       else printf 'fail\tcoder is not installed, but Coder hosts are registered\n'; fi
     fi
+    if [ "$SLACK_ENABLED" = 1 ]; then
+      if [ -n "${SLACK_BOT_TOKEN:-}" ] && [ -n "${SLACK_APP_TOKEN:-}" ] && [ -n "${SLACK_OWNER_ID:-}" ]; then printf 'ok\tSlack tokens and owner are set\n'
+      else printf 'fail\tSlack is enabled but SLACK_BOT_TOKEN, SLACK_APP_TOKEN (secrets) or SLACK_OWNER_ID (config) is missing\n'; fi
+      # shellcheck disable=SC2086
+      if ${SLACK_PYTHON:-python3} -c 'import slack_sdk' >/dev/null 2>&1; then printf 'ok\tthe Slack bridge can run (%s has slack_sdk)\n' "${SLACK_PYTHON:-python3}"
+      else printf 'fail\tSlack is enabled but %s cannot import slack_sdk (pip install slack_sdk, or set SLACK_PYTHON)\n' "${SLACK_PYTHON:-python3}"; fi
+    fi
+    if m=$(home_moved_to); then printf 'warn\tthis home moved to %s on %s: minion up refuses to start it here (minion home claim)\n' "${m%%|*}" "${m#*|}"; fi
     agent_valid "$SUPERVISOR_AGENT" || printf 'fail\tSUPERVISOR_AGENT=%s is not claude, codex or script:<path>\n' "$SUPERVISOR_AGENT"
     agent_valid "$WORKER_AGENT" || printf 'fail\tWORKER_AGENT=%s is not claude, codex or script:<path>\n' "$WORKER_AGENT"
   )
@@ -81,7 +89,7 @@ doctor_host() {  # <host>
   out=$(host_run "$host" "$root" "$(doctor_agents "$host")" "$specs" <<'EOF' 2>&1
 root=$1 agents=$2 specs=$3
 say() { printf '%s\t%s\n' "$1" "$2"; }
-case "$root" in "~/"*) root="$HOME/${root#\~/}" ;; esac
+case "$root" in ("~/"*) root="$HOME/${root#\~/}" ;; esac   # (pattern): bash 3.2 misreads a bare ) inside $( )
 say ok "reached $(hostname 2>/dev/null || echo host) as $(id -un 2>/dev/null)"
 if mkdir -p "$root" 2>/dev/null && [ -w "$root" ]; then say ok "minion folder $root is writable"
 else say fail "cannot create or write the minion folder $root"; fi
@@ -90,20 +98,20 @@ for c in tmux git; do
 done
 if command -v jq >/dev/null 2>&1; then say ok "jq: $(command -v jq)"
 else
-  case " $agents " in *" codex "*) say fail "jq is not installed: headless Codex workers need it to continue their conversation" ;;
-    *) say warn "jq is not installed: worker transcripts show raw JSON" ;; esac
+  case " $agents " in (*" codex "*) say fail "jq is not installed: headless Codex workers need it to continue their conversation" ;;
+    (*) say warn "jq is not installed: worker transcripts show raw JSON" ;; esac
 fi
 if command -v python3 >/dev/null 2>&1; then say ok "python3: $(command -v python3)"
 else
-  case " $agents " in *" claude "*) say warn "python3 is not installed: minion cannot pre-trust worker folders, so interactive Claude workers stop at the trust dialog" ;; esac
+  case " $agents " in (*" claude "*) say warn "python3 is not installed: minion cannot pre-trust worker folders, so interactive Claude workers stop at the trust dialog" ;; esac
 fi
 for a in $agents; do
   if ! command -v "$a" >/dev/null 2>&1; then say fail "$a is not installed"; continue; fi
   case "$a" in
-    claude)
+    (claude)
       if claude auth status 2>/dev/null | grep -q '"loggedIn": *true'; then say ok "claude is installed and logged in ($(claude --version 2>/dev/null | head -n 1))"
       else say fail "claude is not logged in (run claude, then /login)"; fi ;;
-    codex)
+    (codex)
       st=$(codex login status 2>&1)
       if printf '%s' "$st" | grep -qi 'logged in' && ! printf '%s' "$st" | grep -qi 'not logged'; then say ok "codex is installed and logged in"
       else say fail "codex is not logged in (codex login)"; fi ;;
@@ -140,7 +148,7 @@ fi
 printf '%s' "$specs" | while IFS='|' read -r name url clone; do
   [ -n "$name" ] || continue
   if [ -n "$clone" ]; then
-    case "$clone" in "~") clone=$HOME ;; "~/"*) clone="$HOME/${clone#\~/}" ;; esac
+    case "$clone" in ("~") clone=$HOME ;; ("~/"*) clone="$HOME/${clone#\~/}" ;; esac
     if [ -d "$clone/.git" ]; then say ok "project $name: uses the existing checkout $clone"
     else say fail "project $name: no git checkout at $clone (its clone= setting)"; fi
   elif [ -d "$root/projects/$name/.git" ]; then say ok "project $name: has its clone in $root/projects/$name"
@@ -151,9 +159,9 @@ printf '%s' "$specs" | while IFS='|' read -r name url clone; do
   if [ -n "$repo" ] && [ "$gh_ok" = 1 ]; then
     perm=$(gh repo view "$repo" --json viewerPermission -q .viewerPermission 2>/dev/null)
     case "$perm" in
-      ADMIN|MAINTAIN|WRITE) say ok "project $name: gh can push to $repo ($perm)" ;;
-      '') say warn "project $name: could not check push access to $repo" ;;
-      *) say fail "project $name: gh has only $perm access to $repo; workers cannot push" ;;
+      (ADMIN|MAINTAIN|WRITE) say ok "project $name: gh can push to $repo ($perm)" ;;
+      ('') say warn "project $name: could not check push access to $repo" ;;
+      (*) say fail "project $name: gh has only $perm access to $repo; workers cannot push" ;;
     esac
   fi
 done

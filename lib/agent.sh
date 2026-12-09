@@ -8,7 +8,13 @@ agent_valid() {
   case "$1" in claude|codex|script:?*) return 0 ;; *) return 1 ;; esac
 }
 
-new_uuid() { uuidgen 2>/dev/null | tr 'A-Z' 'a-z' || cat /proc/sys/kernel/random/uuid; }
+# uuidgen is missing on many Linux machines (it is in uuid-runtime); a pipe would
+# hide that, so check it first.
+new_uuid() {
+  if command -v uuidgen >/dev/null 2>&1; then uuidgen | tr 'A-Z' 'a-z'
+  elif [ -r /proc/sys/kernel/random/uuid ]; then cat /proc/sys/kernel/random/uuid
+  else python3 -c 'import uuid; print(uuid.uuid4())'; fi
+}
 
 _model_flag() {  # <agent> <model>
   [ -n "$2" ] || return 0

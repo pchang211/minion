@@ -2,11 +2,17 @@
 # minion: one supervisor agent, many workers, optional Slack. See docs/design.md.
 set -u
 
-MINION_ROOT=$(cd "$(dirname "$(readlink "$0" 2>/dev/null || echo "$0")")/.." 2>/dev/null && pwd)
+# Follow links to bin/minion (e.g. ~/.local/bin/minion), relative ones too.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self"); case "$link" in /*) self=$link ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+MINION_ROOT=$(cd "$(dirname "$self")/.." 2>/dev/null && pwd)
 [ -f "$MINION_ROOT/lib/common.sh" ] || MINION_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+unset self link
 export MINION_ROOT
 
-for f in common host agent inbox prs task watch prune doctor slack; do
+for f in common host agent inbox prs task watch prune doctor slack home; do
   # shellcheck disable=SC1090
   . "$MINION_ROOT/lib/$f.sh"
 done
@@ -27,10 +33,28 @@ Setup
   minion host remove <name>           (refuses while a project or unfinished task uses it)
   minion projects | hosts
   minion doctor [<host>...]           check this machine and each host (default: all) are ready
-  minion up [--fresh]                 start supervisor (resuming its conversation unless --fresh),
+  minion up [--fresh] [--force]       start supervisor (resuming its conversation unless --fresh),
                                       watcher, web page and Slack bridge; restart dead workers
+                                      (refuses in a home moved to another machine unless --force)
   minion down                         stop supervisor, watcher, web, bridge (workers keep running)
   minion web [--url]                  run the local web page (or print its sign-in URL)
+
+Moving minion to another machine (README: Running minion on a remote machine)
+  minion home [status]                where this home is active (or which machine it moved to)
+  minion home export [--out <file>] [--force] [--moving-to <where>]
+                                      bundle config, secrets, projects, hosts, the supervisor's folder and
+                                      conversation, task records and reports (not worktrees or clones);
+                                      refuses while a worker on this machine is unfinished unless --force;
+                                      --moving-to stops minion here and marks this home as moved
+  minion home import <file> [--force] [--this-host <name>]
+                                      unpack a bundle here, rewriting paths; this machine's own host entry
+                                      (--this-host, or the Coder workspace you are in) becomes local;
+                                      --force replaces a home in use (kept aside as a backup)
+  minion home move <host> [--dry-run] [--force] [--remote-home <path>] [--minion <command>]
+                                      stop minion here, export, copy and import on <host> (a registered
+                                      Coder host, coder:<workspace>, or an ssh host), and mark this home
+                                      as moved so minion up here refuses to start it
+  minion home claim                   clear that mark: run this home here again
 
 Supervisor commands
   minion inbox                        print and acknowledge new supervisor messages
@@ -211,6 +235,27 @@ start_session() {  # <name> <cwd> <command>
 
 cmd_up() {
   need tmux; need git; need jq
+  local mode=auto uuid launch id force=0 moved a
+  for a in "$@"; do
+    case "$a" in
+      --fresh) mode=fresh ;;
+      --force) force=1 ;;
+      *) die "usage: minion up [--fresh] [--force]" ;;
+    esac
+  done
+  # A home moved to another machine must not run here too: two watchers would
+  # nudge workers twice, and two Slack bridges would both answer.
+  if moved=$(home_moved_to); then
+    [ "$force" = 1 ] || die "this minion home moved to ${moved%%|*} on ${moved#*|} (minion home move), so it does not start here: run minion there. To run it here again, stop it there (minion down) and run: minion home claim"
+    warn "this home moved to ${moved%%|*}; starting it here anyway (--force). Make sure it is stopped there."
+  fi
+  if [ "$SLACK_ENABLED" = 1 ]; then   # check before starting anything
+    [ -n "${SLACK_BOT_TOKEN:-}" ] && [ -n "${SLACK_APP_TOKEN:-}" ] && [ -n "${SLACK_OWNER_ID:-}" ] \
+      || die "Slack enabled but SLACK_BOT_TOKEN, SLACK_APP_TOKEN or SLACK_OWNER_ID is missing"
+    # shellcheck disable=SC2086
+    ${SLACK_PYTHON:-python3} -c 'import slack_sdk' 2>/dev/null \
+      || die "Slack enabled but ${SLACK_PYTHON:-python3} cannot import slack_sdk (install it: ${SLACK_PYTHON:-python3} -m pip install slack_sdk, or set SLACK_PYTHON in $MINION_HOME/config)"
+  fi
   [ -d "$TASKS_DIR" ] || cmd_init
   for f in AGENTS.md CLAUDE.md notes.md; do   # homes made before the supervisor folder existed
     [ -f "$MINION_HOME/$f" ] && [ ! -f "$SUP_DIR/$f" ] && mv "$MINION_HOME/$f" "$SUP_DIR/$f"
@@ -219,8 +264,6 @@ cmd_up() {
   [ -f "$SUP_DIR/CLAUDE.md" ] || cmd_init >/dev/null
   cp "$MINION_ROOT/templates/AGENTS.supervisor.md" "$SUP_DIR/AGENTS.md"
   agent_valid "$SUPERVISOR_AGENT" || die "SUPERVISOR_AGENT must be claude or codex"
-  local mode=auto uuid launch id
-  [ "${1:-}" = --fresh ] && mode=fresh
   uuid=$(cat "$STATE_DIR/supervisor.uuid" 2>/dev/null)
   if [ "$mode" = fresh ] || [ -z "$uuid" ]; then mode=fresh; uuid=$(new_uuid); echo "$uuid" > "$STATE_DIR/supervisor.uuid"; fi
   launch=$(agent_start_cmd "$mode" "$SUPERVISOR_AGENT" "$uuid" "$SUPERVISOR_MODEL" \
@@ -234,10 +277,8 @@ cmd_up() {
     start_session "$WEB_SESSION" "$MINION_HOME" "$MINION_ROOT/bin/minion web; exec bash -l"
   fi
   if [ "$SLACK_ENABLED" = 1 ]; then
-    [ -n "${SLACK_BOT_TOKEN:-}" ] && [ -n "${SLACK_APP_TOKEN:-}" ] && [ -n "${SLACK_OWNER_ID:-}" ] \
-      || die "Slack enabled but SLACK_BOT_TOKEN, SLACK_APP_TOKEN or SLACK_OWNER_ID is missing"
     start_session "$SLACK_SESSION" "$MINION_HOME" \
-      "set -a; . $(shq "$MINION_HOME/config"); . $(shq "$MINION_HOME/secrets"); set +a; $SLACK_PYTHON $(shq "$MINION_ROOT/slack/bridge.py"); exec bash -l"
+      "set -a; . $(shq "$MINION_HOME/config"); . $(shq "$MINION_HOME/secrets"); set +a; ${SLACK_PYTHON:-python3} $(shq "$MINION_ROOT/slack/bridge.py"); exec bash -l"
   fi
   # Bring back workers whose sessions are gone (e.g. after a reboot).
   for id in $(task_ids); do
@@ -286,6 +327,7 @@ case "$sub" in
   hosts) echo "local (built in)"; grep -v '^#' "$MINION_HOME/hosts.conf" 2>/dev/null ;;
   up) cmd_up "$@" ;;
   down) cmd_down ;;
+  home) cmd_home "$@" ;;
   inbox) sup_drain ;;
   spawn) cmd_spawn "$@" ;;
   resume) cmd_resume "$@" ;;

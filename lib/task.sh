@@ -226,7 +226,8 @@ root=$1 name=$2 url=$3 base=$4 id=$5 branch=$6 clone=${7:-} pr=${8:-} skill=${9:
 mkdir -p "$root/projects" "$root/worktrees" "$root/tasks/$id/inbox/handled"
 if [ -n "$clone" ]; then
   # The user's own checkout: never clone into it, only fetch and add a worktree.
-  case "$clone" in "~") clone=$HOME ;; "~/"*) clone="$HOME/${clone#\~/}" ;; esac
+  # (pattern) with both parens: bash 3.2 misreads a bare ) inside $( ).
+  case "$clone" in ("~") clone=$HOME ;; ("~/"*) clone="$HOME/${clone#\~/}" ;; esac
   [ -d "$clone/.git" ] || { echo "no git checkout at $clone (the project's clone= setting)" >&2; exit 5; }
   clone=$(cd "$clone" && pwd -P)
 else
@@ -971,6 +972,9 @@ cat "$1"
 EOF
   [ "$rc" = 0 ] && { mv "$out.tmp" "$out"; return 0; }
   rm -f "$out.tmp"
+  # A task whose worker ran on the machine this home moved from: the page came
+  # along in the record (minion home export); its task folder stayed there.
+  [ "$rc" = 3 ] && [ -n "$(meta_get "$id" moved_from)" ] && [ -f "$out" ] && return 0
   case "$rc" in
     3) die "$id has no report page yet" ;;
     4) die "$id's report page is over 5 MB" ;;
@@ -1111,19 +1115,19 @@ if [ "$mode" = headless ]; then
   [ -s "$tdir/hl.sid" ] && sid=$(cat "$tdir/hl.sid")
 fi
 case "$agent" in
-  claude)
+  (claude)
     # Claude keeps conversations per folder: the path with non-alphanumerics as "-".
     f="$HOME/.claude/projects/$(printf '%s' "$wt" | sed 's/[^a-zA-Z0-9]/-/g')/$sid.jsonl"
     [ -f "$f" ] || { echo "gone: its Claude conversation $f is gone"; exit 0; } ;;
-  codex)
+  (codex)
     if [ "$mode" = headless ]; then
       sid=$(cat "$tdir/hl.sid" 2>/dev/null)   # Codex's thread id, from its first turn
       [ -n "$sid" ] && grep -rqsF -- "$sid" "$HOME/.codex/sessions" || { echo "gone: its Codex conversation ${sid:-(no thread id recorded)} is not in ~/.codex/sessions"; exit 0; }
     else
       grep -rqsF -- "\"cwd\":\"$wt\"" "$HOME/.codex/sessions" || { echo "gone: no Codex conversation for $wt in ~/.codex/sessions"; exit 0; }
     fi ;;
-  script:*) [ "$mode" = headless ] || [ -f "$tdir/.resumable" ] || { echo "gone: its conversation is gone"; exit 0; } ;;
-  *) echo "gone: minion cannot resume a $agent conversation"; exit 0 ;;
+  (script:*) [ "$mode" = headless ] || [ -f "$tdir/.resumable" ] || { echo "gone: its conversation is gone"; exit 0; } ;;
+  (*) echo "gone: minion cannot resume a $agent conversation"; exit 0 ;;
 esac
 echo ok
 EOF

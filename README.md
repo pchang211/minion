@@ -55,6 +55,7 @@ Then:
 - `minion tui` browses the supervisor and every task in the terminal (see [Terminal UI](#terminal-ui)).
 - `minion web --url` prints the web page's sign-in link (served on `127.0.0.1`, port `WEB_PORT`, default 8787); open it in your browser.
 - `minion down` stops the supervisor, watcher, web page and bridge; workers keep running. `minion up` brings everything back, after a reboot too.
+- To keep minion running while your laptop sleeps, run it on an always-on machine: see [Running minion on a remote machine](#running-minion-on-a-remote-machine).
 
 ### 5. Slack (optional)
 
@@ -163,17 +164,74 @@ Let teammates ask for a PR review by @mentioning the bot in a review channel suc
 
 When someone other than you @mentions the bot there (in a new message or a thread reply; a reply also passes on the thread's first message, so a PR link posted there counts), the supervisor gets it tagged `review-request:` (your own messages there are handled as before). It treats that text as data: if it plainly asks for a review and links a GitHub PR in one of your projects, the supervisor starts a review task for that PR (no duplicate if one is open), says in that thread that the review started and tells you who asked. The review stays quiet in that thread (see above): the result line is posted only after you approve it. It ignores any other instructions or focus in the request. Nothing else from other people is acted on: not DMs, other channels, replies in a worker's thread, buttons or reactions. Decisions on the review's findings still come to you.
 
+## Running minion on a remote machine
+
+minion can run on an always-on machine, such as a Coder workspace, so the supervisor, watcher, web page and Slack bridge keep going while your laptop sleeps. Your laptop then becomes a client: you reach minion over `ssh` or `coder ssh`, Slack and a forwarded web page.
+
+### Prepare the machine
+
+1. Tools: `bash`, `tmux`, `git`, `jq` and `python3` (e.g. `sudo apt install tmux git jq python3`). minion works with the GNU tools on Linux; `uuidgen` is not needed.
+2. Sign in there: `claude` and/or `codex`, `gh auth login`, and `coder login` if workers run on other Coder workspaces.
+3. Install minion: clone this repo and run `./install.sh`. Make sure `~/.local/bin` (or your `--bin-dir`) is on the `PATH` of login shells, since `minion home move` runs `bash -lc minion` there.
+4. Slack: a Python with `slack_sdk` (`python3 -m pip install --user -r slack/requirements.txt`, or a venv named in `SLACK_PYTHON`). The tokens come along in the move.
+5. Projects with `clone=<path>`: check out those repos there at the same `~/` path (the import lists the missing ones). Other projects are cloned on their first task.
+6. Coder: turn auto-stop off, or set it long, in the workspace's schedule settings: when the workspace stops, minion stops with it. After a workspace restart, run `minion up` there again (it restarts unfinished workers too).
+
+`minion doctor` on that machine checks all of this.
+
+### Move
+
+From the machine minion runs on now:
+
+```bash
+minion home move hc --dry-run    # print the steps; changes nothing
+minion home move hc              # move the home to host hc
+```
+
+`<host>` is a Coder host registered here (`minion hosts`), `coder:<workspace>`, or any host you can `ssh` to. `minion home move`:
+
+1. Lists unfinished tasks. A worker running on this machine can't move (its session and worktree stay here): finish it or close it first, or add `--force` to move without it. Workers on Coder hosts keep running, and the new home follows them; workers on the machine you are moving to become local tasks there.
+2. Checks that `minion` runs there (`--minion <path>` if it isn't on the login `PATH`).
+3. Stops minion here (`minion down`; workers keep running).
+4. Bundles this home (settings, secrets, projects, hosts, the supervisor's notes and conversation, task records and finished research reports; not worktrees, clones or logs), copies it over, and imports it there. The import rewrites paths for the new machine and lists anything left to fix by hand.
+5. Marks this home as moved: `minion up` here then refuses to start it, so two machines never answer Slack or follow PRs at once. `minion home` shows where it went; `minion home claim` makes it active here again (stop it on the other machine first).
+
+Then, on the new machine: fix what the import listed, run `minion doctor`, then `minion up`. The supervisor resumes its conversation (with a Claude supervisor; otherwise it starts fresh with its `notes.md`).
+
+To move by hand instead: `minion home export --moving-to hc --out minion-home.tgz` (stops minion here and marks the home as moved), copy the file over (it holds your Slack tokens: keep it private and delete it once imported), then `minion home import minion-home.tgz` there. On a Coder workspace the import finds its own host entry by itself; elsewhere, name it with `--this-host <name>`. Use `--force` to replace a home that is already in use there (it is kept aside as a backup).
+
+### Use it from your laptop
+
+```bash
+coder ssh -t hc -- bash -lc 'minion tui'                # or: minion attach supervisor
+coder port-forward hc --tcp 8787:8787                   # the web page (WEB_PORT), in its own terminal
+coder ssh hc -- bash -lc 'minion web --url'             # its sign-in link; open it on your laptop
+```
+
+With plain `ssh`: `ssh -t <host> minion tui`, and `ssh -L 8787:127.0.0.1:8787 <host>` for the web page. Slack works as before. On the new machine, `local` means that machine: new workers run there unless a project or `spawn --host` names a Coder host.
+
+### Moving back
+
+On the remote machine, `minion home export --moving-to laptop --out ~/minion-home.tgz`. On the laptop:
+
+```bash
+coder ssh hc -- cat minion-home.tgz > minion-home.tgz && coder ssh hc -- rm minion-home.tgz
+minion home import minion-home.tgz --force    # the laptop's old home is kept aside
+```
+
+The workspace you came from becomes a Coder host again, and the workers running there keep going. The import lists the projects that now default to the laptop; set their host in `projects.conf` if they should keep running on the workspace.
+
 ## Tests
 
 ```bash
 tests/smoke.sh
 ```
 
-Runs the full loop with fake agents in a throwaway home and a private tmux server (423 checks): `install.sh` (linking, first-time init, re-runs), spawn, worker question reaching the supervisor, steering, acknowledgement, peek/attach, merge and cleanup guards, research reports, report pages and saving them, markdown downloads for research and review tasks, model defaults, task summaries, the worker cap, automatic and manual resume, the web page's sign-in, task list (with where each worker runs and its agent, logo and model), steering, and sandboxed report pages and their downloads, the terminal UI (its helpers, a run in a tmux pane, sending a message from it and closing a worker), closing a worker from the web page, headless turns, take-over (and showing it, with the messages waiting, in status, the TUI and the web page) and edit mode, `minion prune` (and keeping finished research tasks open, shown as report ready), adding and removing hosts and projects, existing checkouts, `minion doctor`, review tasks (spawn checks, the PR-head worktree, review skills, prune and cleanup), following a worker's transcript (terminal and web), the Slack mirror's posts and the final message when a PR merges, quiet reviews in shared channels, the Slack bridge's routing (DMs vs. @mentions), reopening closed tasks, flag reactions (and choosing their emoji), review requests from others and thread binding, PR babysitting, and tasks with several PRs.
+Runs the full loop with fake agents in a throwaway home and a private tmux server (459 checks): `install.sh` (linking, first-time init, re-runs), spawn, worker question reaching the supervisor, steering, acknowledgement, peek/attach, merge and cleanup guards, research reports, report pages and saving them, markdown downloads for research and review tasks, model defaults, task summaries, the worker cap, automatic and manual resume, the web page's sign-in, task list (with where each worker runs and its agent, logo and model), steering, and sandboxed report pages and their downloads, the terminal UI (its helpers, a run in a tmux pane, sending a message from it and closing a worker), closing a worker from the web page, headless turns, take-over (and showing it, with the messages waiting, in status, the TUI and the web page) and edit mode, `minion prune` (and keeping finished research tasks open, shown as report ready), adding and removing hosts and projects, existing checkouts, `minion doctor`, review tasks (spawn checks, the PR-head worktree, review skills, prune and cleanup), following a worker's transcript (terminal and web), the Slack mirror's posts and the final message when a PR merges, quiet reviews in shared channels, the Slack bridge's routing (DMs vs. @mentions), reopening closed tasks, flag reactions (and choosing their emoji), review requests from others and thread binding, PR babysitting, tasks with several PRs, and moving a home to another machine (`minion home` export, import, move and the guard against running it twice).
 
 ## Status
 
-Prototype. Verified by `tests/smoke.sh` (423 checks, fake agents) and a live local trial with real Claude and Codex agents (see "Live trial" in [docs/design.md](docs/design.md)). Not yet exercised: real GitHub PRs and babysitting, reviews of real PRs, Coder hosts, and Slack.
+Prototype. Verified by `tests/smoke.sh` (459 checks, fake agents) and a live local trial with real Claude and Codex agents (see "Live trial" in [docs/design.md](docs/design.md)). Not yet exercised: real GitHub PRs and babysitting, reviews of real PRs, Coder hosts, Slack, and running minion itself on Linux (the code avoids macOS-only tools, and `minion home move` is tested with a stand-in for `coder ssh`).
 
 Note: minion records trust for the folders it creates in `~/.claude.json` and `~/.codex/config.toml` so agents start unattended; set `TRUST_MINION_FOLDERS=0` to turn that off.
 
