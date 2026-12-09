@@ -2,7 +2,8 @@
 # minion doctor: is this machine, and each host, ready to run minion work?
 #
 # This machine (where the supervisor, watcher and web page run): the tools minion
-# itself needs, the supervisor's agent, and `coder` when Coder hosts exist.
+# itself needs, the supervisor's agent, `coder` when Coder hosts exist, and, with
+# Slack on, whether the bridge is running and connected (state/slack.health).
 # Each host (local, or a Coder workspace reached the same way spawn reaches it):
 #   - reachable, and its minion folder writable
 #   - tmux, git; jq and python3 (warnings unless Codex needs jq)
@@ -67,6 +68,7 @@ doctor_control() {
       # shellcheck disable=SC2086
       if ${SLACK_PYTHON:-python3} -c 'import slack_sdk' >/dev/null 2>&1; then printf 'ok\tthe Slack bridge can run (%s has slack_sdk)\n' "${SLACK_PYTHON:-python3}"
       else printf 'fail\tSlack is enabled but %s cannot import slack_sdk (pip install slack_sdk, or set SLACK_PYTHON)\n' "${SLACK_PYTHON:-python3}"; fi
+      slack_bridge_health
     fi
     if m=$(home_moved_to); then printf 'warn\tthis home moved to %s on %s: minion up refuses to start it here (minion home claim)\n' "${m%%|*}" "${m#*|}"; fi
     agent_valid "$SUPERVISOR_AGENT" || printf 'fail\tSUPERVISOR_AGENT=%s is not claude, codex or script:<path>\n' "$SUPERVISOR_AGENT"

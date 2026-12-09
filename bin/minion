@@ -277,8 +277,10 @@ cmd_up() {
     start_session "$WEB_SESSION" "$MINION_HOME" "$MINION_ROOT/bin/minion web; exec bash -l"
   fi
   if [ "$SLACK_ENABLED" = 1 ]; then
+    # The bridge exits non-zero when its watchdog cannot reconnect (or it fails to start):
+    # run it again after a pause, so Slack comes back without a manual restart.
     start_session "$SLACK_SESSION" "$MINION_HOME" \
-      "set -a; . $(shq "$MINION_HOME/config"); . $(shq "$MINION_HOME/secrets"); set +a; ${SLACK_PYTHON:-python3} $(shq "$MINION_ROOT/slack/bridge.py"); exec bash -l"
+      "set -a; . $(shq "$MINION_HOME/config"); . $(shq "$MINION_HOME/secrets"); set +a; $(slack_bridge_loop)"
   fi
   # Bring back workers whose sessions are gone (e.g. after a reboot).
   for id in $(task_ids); do

@@ -218,6 +218,129 @@ CASES = {
         and [bridge.is_channel_id(c) for c in ("C0123ABCD", "code-reviews", "G0456EFGH")] == [True, False, True],
 }
 
+class FakeClient:
+    """Stands in for SocketModeClient: `up` is the connection; each reconnect pops the next
+    outcome from `results` (True = connects, False = stays down, an exception = raised)."""
+
+    def __init__(self, up=True, results=()):
+        self.up, self.results, self.reconnects = up, list(results), 0
+
+    def is_connected(self):
+        return self.up
+
+    def connect_to_new_endpoint(self, force=False):
+        self.reconnects += 1
+        r = self.results.pop(0) if self.results else False
+        if isinstance(r, Exception):
+            raise r
+        self.up = r
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def watchdog(client):
+    """A Watchdog on a fake clock and log; returns (watchdog, clock, log lines, health file)."""
+    clock, lines = Clock(), []
+    health = Path(tempfile.mkdtemp()) / "slack.health"
+    wd = bridge.Watchdog(client, health=health, now=clock, sleep=clock.sleep, say=lines.append)
+    wd.started()
+    return wd, clock, lines, health
+
+
+def health_of(path):
+    return dict(line.split("=", 1) for line in path.read_text().splitlines())
+
+
+def wd_steady():
+    """Connected: one check every interval, no reconnects, nothing logged, the heartbeat moves."""
+    c = FakeClient()
+    wd, clock, lines, health = watchdog(c)
+    for _ in range(5):
+        clock.sleep(wd.tick())
+    h = health_of(health)
+    return (c.reconnects == 0 and not lines and h["state"] == "connected"
+            and h["last_connected"] == "1000" and h["checked"] == "1120" and clock.t == 1150)
+
+
+def wd_reconnects():
+    """A drop is logged and recorded, retried with backoff, and the return is logged."""
+    c = FakeClient(results=[False, RuntimeError("no network"), True])
+    wd, clock, lines, health = watchdog(c)
+    clock.sleep(wd.tick())                      # t=1000: connected, next check at 1030
+    c.up = False
+    delays = []
+    for _ in range(3):
+        d = wd.tick()
+        delays.append(d)
+        clock.sleep(d)
+    h = health_of(health)
+    return (delays == [5, 10, 30] and c.reconnects == 3
+            and lines[0] == "slack: connection lost; reconnecting"
+            and any("no network" in l for l in lines) and lines[-1] == "slack: reconnected after 15s"
+            and h["state"] == "connected" and h["last_disconnect"] == "1030" and h["last_connected"] == "1045")
+
+
+def wd_gives_up():
+    """Down for GIVE_UP_AFTER seconds despite retries: recorded as down, run() exits 1."""
+    c = FakeClient()
+    wd, clock, lines, health = watchdog(c)
+    c.up = False
+    rc = wd.run()
+    h = health_of(health)
+    return (rc == 1 and h["state"] == "down" and clock.t - int(h["last_disconnect"]) >= bridge.GIVE_UP_AFTER
+            and "exiting so the bridge restarts" in lines[-1] and c.reconnects >= len(bridge.BACKOFF))
+
+
+def wd_wake():
+    """A check that runs far too late (the machine slept) replaces even an open-looking socket."""
+    c = FakeClient(results=[True])
+    wd, clock, lines, health = watchdog(c)
+    clock.sleep(wd.tick())
+    clock.sleep(3600)                           # asleep for an hour
+    d = wd.tick()
+    return (d == bridge.WATCH_INTERVAL and c.reconnects == 1 and "late (machine asleep?)" in lines[0]
+            and lines[-1] == "slack: reconnected" and health_of(health)["state"] == "connected")
+
+
+def wd_wake_fails():
+    """If that reconnect fails, it counts as a disconnect and is retried."""
+    c = FakeClient(results=[False, True])
+    wd, clock, lines, health = watchdog(c)
+    clock.sleep(3600)
+    first = health_of(health)["state"] if wd.tick() == bridge.BACKOFF[0] else "?"
+    clock.sleep(bridge.BACKOFF[0])
+    wd.tick()
+    h = health_of(health)
+    return (first == "disconnected" and c.reconnects == 2 and h["state"] == "connected"
+            and lines[-1] == "slack: reconnected after 5s")
+
+
+def wd_health_merges():
+    """write_health keeps keys it is not given."""
+    f = Path(tempfile.mkdtemp()) / "h"
+    bridge.write_health(f, state="connected", last_connected=5)
+    bridge.write_health(f, state="down")
+    return health_of(f) == {"state": "down", "last_connected": "5"}
+
+
+CASES.update({
+    "watchdog-steady": wd_steady,
+    "watchdog-reconnects": wd_reconnects,
+    "watchdog-gives-up": wd_gives_up,
+    "watchdog-wake": wd_wake,
+    "watchdog-wake-fails": wd_wake_fails,
+    "watchdog-health-merges": wd_health_merges,
+})
+
 if __name__ == "__main__":
     names = sys.argv[1:] or list(CASES)
     bad = [n for n in names if not CASES[n]()]

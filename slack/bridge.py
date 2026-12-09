@@ -18,6 +18,11 @@ SLACK_REVIEW_CHANNELS, anyone else's @mention of the bot (outside a worker's thr
 goes to the supervisor as an untrusted "review-request: ..." message, flattened to one
 line, with the thread root's text when the mention is a reply. Everything else from
 anyone else is ignored.
+
+A watchdog keeps the websocket up: every WATCH_INTERVAL seconds it checks the connection
+and reconnects (with backoff) when it dropped, or when the loop ran late because the machine
+slept; it records the result in state/slack.health and exits non-zero after GIVE_UP_AFTER
+seconds without a connection, so `minion up`'s restart loop starts a fresh bridge.
 Env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN, SLACK_OWNER_ID, SLACK_REVIEW_CHANNELS, SLACK_FLAG_EMOJI, MINION_HOME, MINION_ROOT.
 """
 import os
@@ -204,6 +209,110 @@ def is_channel_id(c: str) -> bool:
     return re.fullmatch(r"[CG][A-Z0-9]{6,}", c) is not None
 
 
+HEALTH_FILE = HOME / "state" / "slack.health"
+WATCH_INTERVAL = 30          # seconds between connection checks
+WAKE_GAP = 60                # a check this late means the machine slept: reconnect even if the socket looks open
+GIVE_UP_AFTER = 300          # disconnected this long despite retries: exit so the session restarts the bridge
+BACKOFF = (5, 10, 20, 40, 60)  # seconds between reconnect attempts
+
+
+def write_health(path: Path, **values) -> None:
+    """Merge key=value pairs into the health file (state, checked, last_connected, last_disconnect, ...),
+    written whole so readers never see half a file."""
+    kv = {}
+    if path.exists():
+        kv = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+    kv.update({k: str(v) for k, v in values.items()})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(f"{k}={v}\n" for k, v in kv.items()))
+    tmp.replace(path)
+
+
+class Watchdog:
+    """Keeps a Socket Mode client connected. tick() runs one check and returns the seconds to
+    wait before the next, or None to give up; run() loops until then and returns the exit code.
+
+    client needs is_connected() and connect_to_new_endpoint(force=True) (slack_sdk's
+    SocketModeClient); now, sleep and say (the log) are injectable for tests.
+    """
+
+    def __init__(self, client, health: Path = HEALTH_FILE, now: Callable[[], float] = time.time,
+                 sleep: Callable[[float], None] = time.sleep, say: Callable[[str], None] = log,
+                 interval: float = WATCH_INTERVAL, wake_gap: float = WAKE_GAP,
+                 give_up: float = GIVE_UP_AFTER, backoff: tuple = BACKOFF):
+        self.client, self.health, self.now, self.sleep, self.say = client, health, now, sleep, say
+        self.interval, self.wake_gap, self.give_up, self.backoff = interval, wake_gap, give_up, backoff
+        self.due: Optional[float] = None       # when the next tick should run
+        self.down_since: Optional[float] = None
+        self.attempts = 0
+
+    def connected(self) -> bool:
+        try:
+            return bool(self.client.is_connected())
+        except Exception:
+            return False
+
+    def reconnect(self) -> bool:
+        self.attempts += 1
+        try:
+            self.client.connect_to_new_endpoint(force=True)
+        except Exception as exc:
+            self.say(f"slack: reconnect attempt {self.attempts} failed: {exc!r}")
+            return False
+        return self.connected()
+
+    def started(self) -> None:
+        """The first connection is up."""
+        t = self.now()
+        write_health(self.health, state="connected", pid=os.getpid(), checked=int(t), last_connected=int(t))
+        self.due = t + self.interval
+
+    def tick(self) -> Optional[float]:
+        t = self.now()
+        late = 0.0 if self.due is None else t - self.due
+        up = self.connected()
+        if not up and self.down_since is None:
+            self.down_since = t
+            self.say("slack: connection lost; reconnecting")
+            write_health(self.health, state="disconnected", checked=int(t), last_disconnect=int(t))
+        if up and late > self.wake_gap:
+            # After sleep the old socket can look open but be dead: replace it.
+            self.say(f"slack: watchdog ran {late:.0f}s late (machine asleep?); reconnecting")
+            up = self.reconnect()
+            if not up and self.down_since is None:
+                self.down_since = t
+                write_health(self.health, state="disconnected", checked=int(t), last_disconnect=int(t))
+        elif not up:
+            up = self.reconnect()
+        if up:
+            if self.down_since is not None or self.attempts:
+                gone = f" after {t - self.down_since:.0f}s" if self.down_since is not None else ""
+                self.say(f"slack: reconnected{gone}")
+                write_health(self.health, state="connected", last_connected=int(t))
+            self.down_since, self.attempts = None, 0
+            write_health(self.health, checked=int(t))
+            return self._next(t, self.interval)
+        if t - self.down_since >= self.give_up:
+            self.say(f"slack: still disconnected after {t - self.down_since:.0f}s and {self.attempts} attempts; "
+                     "exiting so the bridge restarts")
+            write_health(self.health, state="down", checked=int(t))
+            return None
+        write_health(self.health, state="disconnected", checked=int(t))
+        return self._next(t, self.backoff[min(self.attempts, len(self.backoff)) - 1])
+
+    def _next(self, t: float, delay: float) -> float:
+        self.due = t + delay
+        return delay
+
+    def run(self) -> int:
+        while True:
+            delay = self.tick()
+            if delay is None:
+                return 1
+            self.sleep(delay)
+
+
 def main() -> int:
     from slack_sdk import WebClient
     from slack_sdk.socket_mode import SocketModeClient
@@ -211,6 +320,7 @@ def main() -> int:
     from slack_sdk.socket_mode.response import SocketModeResponse
 
     OWNER = os.environ["SLACK_OWNER_ID"]
+    write_health(HEALTH_FILE, state="starting", pid=os.getpid(), checked=int(time.time()))
     web = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
     auth = web.auth_test()
     me, bot_id = auth["user_id"], auth.get("bot_id") or ""
@@ -323,8 +433,9 @@ def main() -> int:
     client = SocketModeClient(app_token=os.environ["SLACK_APP_TOKEN"], web_client=web)
     client.socket_mode_request_listeners.append(handle)
     client.connect()
-    while True:
-        time.sleep(3600)
+    watchdog = Watchdog(client)
+    watchdog.started()
+    return watchdog.run()
 
 
 if __name__ == "__main__":
