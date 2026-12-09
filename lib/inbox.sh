@@ -8,7 +8,7 @@ msg_name() { printf '%s-%05d.msg' "$(now)" "$RANDOM"; }
 # client_activity moves only on a person's keys, not on send-keys; no client attached = false.
 sup_user_typing() {
   local a t; t=$(now)
-  for a in $(tmux list-clients -t "$SUP_SESSION" -F '#{client_activity}' 2>/dev/null); do
+  for a in $(tmux list-clients -t "$(tmux_session "$SUP_SESSION")" -F '#{client_activity}' 2>/dev/null); do
     [ $((t - a)) -lt "$SUP_QUIET_SECS" ] && return 0
   done
   return 1

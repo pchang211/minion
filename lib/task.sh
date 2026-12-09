@@ -102,9 +102,9 @@ start_worker_session() {  # <id> <fresh|auto>
     cmd="$cmd; printf '\\n[minion] agent exited. To resume: %s\\n' $(shq "$(agent_resume_cmd "$agent" "$uuid" "$model")"); exec bash -l"
   fi
   agent_trust "$(meta_get "$id" host)" "$agent" "$wt"
-  host_run "$(meta_get "$id" host)" "minion-$id" "$wt" "$tdir" "$cmd" <<'EOF'
+  host_run "$(meta_get "$id" host)" "minion-$id" "$wt" "$tdir" "$cmd" "$(tmux_session "minion-$id")" <<'EOF'
 [ -d "$2" ] || { echo "worktree $2 is gone" >&2; exit 4; }
-tmux has-session -t "$1" 2>/dev/null && exit 0
+tmux has-session -t "$5" 2>/dev/null && exit 0
 tmux new-session -d -s "$1" -c "$2" -e "MINION_TASK_DIR=$3" -x 220 -y 50 "$4"
 EOF
 }
@@ -1053,8 +1053,8 @@ EOF
 # The landed-work check and cleanup, run on the task's host. check=1 only reports
 # whether cleanup would go ahead ("ok" or "refuse: <why>").
 done_run() {  # <id> <discard 0|1> <check 0|1>
-  host_run "$(meta_get "$1" host)" "$(meta_get "$1" worktree)" "$(meta_get "$1" kind)" "$2" "minion-$1" "$(meta_get "$1" branch)" "$3" <<'EOF'
-wt=$1 kind=$2 discard=$3 session=$4 branch=$5 check=$6
+  host_run "$(meta_get "$1" host)" "$(meta_get "$1" worktree)" "$(meta_get "$1" kind)" "$2" "$(tmux_session "minion-$1")" "$(meta_get "$1" branch)" "$3" <<'EOF'
+wt=$1 kind=$2 discard=$3 session=$4 branch=$5 check=$6   # session: exact tmux target
 if [ -d "$wt" ] && [ "$discard" != 1 ] && [ "$kind" = ship ]; then
   dirty=$(git -C "$wt" status --porcelain 2>/dev/null | head -n 3 | cut -c4- | tr '\n' ' ')
   [ -z "$dirty" ] || { echo "refuse: uncommitted or untracked files in $wt (${dirty% })"; exit 0; }

@@ -46,7 +46,7 @@ home_is_empty() {
 home_running() {  # prints the minion sessions running on this machine's tmux server
   local s
   for s in "$SUP_SESSION" "$WATCH_SESSION" "$WEB_SESSION" "$SLACK_SESSION"; do
-    tmux has-session -t "$s" 2>/dev/null && printf '%s ' "$s"
+    tmux has-session -t "$(tmux_session "$s")" 2>/dev/null && printf '%s ' "$s"
   done
   return 0
 }

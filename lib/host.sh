@@ -52,22 +52,24 @@ host_write() {  # <host> <path> < content
   esac
 }
 
-# Command a human runs to open a tmux session on a host.
+# Command a human runs to open a tmux session on a host. The exact target is
+# written -t=<name> (one word): a separate word starting with = is expanded by zsh,
+# and these lines are pasted into shells and run unquoted (exec $cmd).
 host_attach_cmd() {  # <host> <session> [ro]   ro: read-only (tmux attach -r)
-  local tr ro=''; tr=$(host_transport "$1")
+  local tr ro='' t; tr=$(host_transport "$1"); t=$(tmux_session "$2")
   [ "${3:-}" = ro ] && ro='-r '
   case "$tr" in
-    local) printf 'tmux attach %s-t %s\n' "$ro" "$2" ;;
-    coder:*) printf 'coder ssh -t %s -- tmux attach %s-t %s\n' "${tr#coder:}" "$ro" "$2" ;;
+    local) printf 'tmux attach %s-t%s\n' "$ro" "$t" ;;
+    coder:*) printf 'coder ssh -t %s -- tmux attach %s-t%s\n' "${tr#coder:}" "$ro" "$t" ;;
   esac
 }
 
 # Command a human runs to end a tmux session on a host.
 host_kill_cmd() {  # <host> <session>
-  local tr; tr=$(host_transport "$1")
+  local tr t; tr=$(host_transport "$1"); t=$(tmux_session "$2")
   case "$tr" in
-    local) printf 'tmux kill-session -t %s\n' "$2" ;;
-    coder:*) printf 'coder ssh %s -- tmux kill-session -t %s\n' "${tr#coder:}" "$2" ;;
+    local) printf 'tmux kill-session -t%s\n' "$t" ;;
+    coder:*) printf 'coder ssh %s -- tmux kill-session -t%s\n' "${tr#coder:}" "$t" ;;
   esac
 }
 
@@ -83,25 +85,27 @@ host_shell_cmd() {  # <host> <dir> <id>
 }
 
 # ---- tmux on a host ----
+# Each takes a session name and passes the scripts its exact target (tmux_session,
+# tmux_pane), so a task never reaches another whose name it is a prefix of.
 
 # Type one line into a pane and press Enter. Text is sent literally.
 host_tmux_type() {  # <host> <session> <text>
-  host_run "$1" "$2" "$3" <<'EOF'
+  host_run "$1" "$(tmux_session "$2")" "$(tmux_pane "$2")" "$3" <<'EOF'
 tmux has-session -t "$1" 2>/dev/null || exit 3
-tmux send-keys -t "$1" -l "$2"
+tmux send-keys -t "$2" -l "$3"
 sleep 0.4
-tmux send-keys -t "$1" Enter
+tmux send-keys -t "$2" Enter
 EOF
 }
 
 host_tmux_alive() {  # <host> <session>
-  host_run "$1" "$2" <<'EOF'
+  host_run "$1" "$(tmux_session "$2")" <<'EOF'
 tmux has-session -t "$1" 2>/dev/null
 EOF
 }
 
 host_tmux_capture() {  # <host> <session> <lines>
-  host_run "$1" "$2" "$3" <<'EOF'
+  host_run "$1" "$(tmux_pane "$2")" "$3" <<'EOF'
 tmux capture-pane -p -J -t "$1" -S "-$2" 2>/dev/null
 EOF
 }

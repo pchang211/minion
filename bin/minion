@@ -226,7 +226,7 @@ cmd_host_remove() {  # <name>
 }
 
 start_session() {  # <name> <cwd> <command>
-  tmux has-session -t "$1" 2>/dev/null && { echo "$1 already running"; return 0; }
+  tmux has-session -t "$(tmux_session "$1")" 2>/dev/null && { echo "$1 already running"; return 0; }
   # Export inside the command too: a login shell profile may reset PATH.
   tmux new-session -d -s "$1" -c "$2" -x 220 -y 50 -e "MINION_HOME=$MINION_HOME" \
     "export MINION_HOME=$(shq "$MINION_HOME") PATH=$(shq "$MINION_ROOT/bin"):\"\$PATH\"; $3"
@@ -315,7 +315,7 @@ cmd_tui() {
 cmd_down() {
   local s
   for s in "$SLACK_SESSION" "$WEB_SESSION" "$WATCH_SESSION" "$SUP_SESSION"; do
-    tmux kill-session -t "$s" 2>/dev/null && echo "stopped $s"
+    tmux kill-session -t "$(tmux_session "$s")" 2>/dev/null && echo "stopped $s"
   done
   echo "workers were left running (minion status)"
 }

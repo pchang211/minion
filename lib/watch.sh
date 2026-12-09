@@ -13,10 +13,10 @@
 poll_task_remote() {  # <id>
   local id=$1 rer_min
   rer_min=$(( (RERING_SECS + 59) / 60 ))
-  host_run "$(meta_get "$id" host)" "minion-$id" "$(meta_get "$id" task_dir)" "$(meta_get "$id" status_off)" "$rer_min" <<'EOF'
-s=$1 tdir=$2 off=$3 mins=$4
+  host_run "$(meta_get "$id" host)" "$(tmux_session "minion-$id")" "$(meta_get "$id" task_dir)" "$(meta_get "$id" status_off)" "$rer_min" "$(tmux_pane "minion-$id")" <<'EOF'
+s=$1 tdir=$2 off=$3 mins=$4 pane=$5
 if tmux has-session -t "$s" 2>/dev/null; then echo "ALIVE 1"; else echo "ALIVE 0"; fi
-echo "HASH $(tmux capture-pane -p -t "$s" 2>/dev/null | cksum | cut -d' ' -f1)"
+echo "HASH $(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum | cut -d' ' -f1)"
 echo "UNACKED $(find "$tdir/inbox" -maxdepth 1 -name '*.msg' -mmin +"$((mins - 1))" 2>/dev/null | wc -l | tr -d ' ')"
 size=$(wc -c < "$tdir/status" 2>/dev/null | tr -d ' '); echo "SIZE ${size:-0}"
 echo "---"
