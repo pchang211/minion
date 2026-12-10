@@ -12,7 +12,7 @@ The minion you are changing may also be running: the user's live instance runs f
 
 ## Testing
 
-- Run `bash tests/run.sh` in the foreground with a timeout. It runs all end-to-end scenarios in parallel and must end with `all passed`. Each scenario gets a fresh temporary home and its own tmux server. Use `--list`, an exact scenario name, or `--filter <regex>` to select scenarios.
+- Run `bash tests/run.sh` in the foreground with a timeout. It runs unit tests, then all end-to-end scenarios in parallel and must end with `all passed`. Each scenario gets a fresh temporary home and its own tmux server. Use `--unit` for just the unit tests, `--list` to see scenario names, or a name or `--filter <regex>` to select scenarios.
 - `KEEP=1` keeps each scenario's temporary folder. `SMOKE_TIMING=1` reports check timings, the slowest steps, and both awake and wall-clock time. The per-scenario watchdog fails and kills a step stuck for `SMOKE_STEP_SECS` (default 120).
 - Add end-to-end checks to the matching script in `tests/scenarios/` and preserve the original checks listed in `tests/coverage-map.md`.
 - For an ad-hoc try, use a throwaway home: `export MINION_HOME=$(mktemp -d)/home TMUX_TMPDIR=$(mktemp -d); unset TMUX; bin/minion init`.

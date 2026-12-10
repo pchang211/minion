@@ -24,21 +24,9 @@ check "web lists tasks" 'curl -s -b "$T/jar" "$W/api/tasks" | jq -e ".tasks | ma
 check "web lists each task's summary" 'curl -s -b "$T/jar" "$W/api/tasks" | jq -e --arg s "$SUM3" ".tasks[] | select(.id == \"t3\") | .summary == \$s" >/dev/null'
 check "web page shows summaries as text only" 'P=$(curl -s -b "$T/jar" "$W/"); printf %s "$P" | grep -q "className: \"sum\", textContent: summary" && printf %s "$P" | grep -q "p.about.textContent = t.summary" && ! printf %s "$P" | grep -q "innerHTML.*summary"'
 check "web says where each worker runs" 'curl -s -b "$T/jar" "$W/api/tasks" | jq -e ".tasks[] | select(.id == \"t3\") | .place == \"local\" and .runs_on == \"local (this machine)\"" >/dev/null'
-check "web reads hosts.conf like host_transport" 'MINION_BIN=x WEB_TOKEN_FILE=/dev/null python3 -I -c "
-import sys; sys.path.insert(0, sys.argv[1]); import server as s
-c = \"# <name> coder:<workspace>\\nbox coder:ws1\\nodd ssh:x\\n\"
-assert [s.where(h, c) for h in (\"local\", \"box\", \"odd\")] == [(\"local\", \"local (this machine)\"), (\"remote\", \"box (Coder workspace ws1)\"), (\"unknown\", \"odd (not in hosts.conf)\")]
-assert s.with_places([{\"host\": \"box\"}, \"junk\"], c)[0][\"place\"] == \"remote\"
-" "$ROOT/web"'
 check "web says each worker's agent and model and where they came from" 'curl -s -b "$T/jar" "$W/api/tasks" | jq -e --arg a "script:$ROOT/tests/fake-worker.sh" ".tasks[] | select(.id == \"t5\") | .agent_text == \"\(\$a) (from config WORKER_AGENT) · model: m-flag (from spawn --model)\"" >/dev/null'
 check "web shows the supervisor's agent and model from config" 'curl -s -b "$T/jar" "$W/api/tasks" | jq -e --arg a "script:$ROOT/tests/fake-supervisor.sh" ".supervisor.agent_text == \"\(\$a) (from config SUPERVISOR_AGENT) · model: agent default (no model set in config)\"" >/dev/null'
 check "web page draws inline Anthropic, OpenAI and Google logos by the agent, fetching nothing" 'P=$(curl -s -b "$T/jar" "$W/"); printf %s "$P" | grep -q "^  claude: .<path fill=\"currentColor\"" && printf %s "$P" | grep -q "^  codex: .<g fill=\"none\" stroke=\"currentColor\"" && printf %s "$P" | grep -q "^  antigravity: .<path fill=\"currentColor\"" && printf %s "$P" | grep -q "logo(t.agent)" && printf %s "$P" | grep -q "<title>\${agent}</title>" && ! printf %s "$P" | grep -Eq "<img|src=|url\("'
-check "web and tui word the agent line the same" 'MINION_BIN=x WEB_TOKEN_FILE=/dev/null python3 -I -c "
-import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2]); import server, tui
-recs = [{\"agent\": \"claude\", \"model\": \"o\", \"agent_from\": \"project\", \"model_from\": \"project\", \"project\": \"p\"}, {\"agent\": \"codex\", \"agent_from\": \"flag\", \"model_from\": \"default\"}, {\"agent\": \"claude\", \"model\": \"\"}]
-assert all(server.agent_text(r, s) == tui.agent_text(r, s) for r in recs for s in (False, True))
-assert server.parse_record(\"agent=claude\nmodel=\njunk\n\") == tui.parse_record(\"agent=claude\nmodel=\n\") == {\"agent\": \"claude\", \"model\": \"\"}
-" "$ROOT/web" "$ROOT/tui"'
 check "web shows a worker screen" 'curl -s -b "$T/jar" "$W/api/task/t3" | jq -e ".screen | length > 0" >/dev/null'
 curl -s -b "$T/jar" -H "Content-Type: application/json" -d '{"id":"t3","text":"from the web"}' "$W/api/send" >/dev/null
 check "web steers a worker" 'grep -rq "from the web" "$MINION_HOME/host/tasks/t3/inbox/"'
@@ -66,11 +54,6 @@ check "web close is POST only" '[ "$(curl -s -o /dev/null -w "%{http_code}" -b "
 check "web close refuses the supervisor and bad requests" '[ "$(CL "{\"id\":\"supervisor\"}")" = 400 ] && [ "$(CL "{\"id\":\"../x\"}")" = 400 ] && [ "$(CL "{\"id\":\"t3\",\"discard\":\"yes\"}")" = 400 ] && [ "$(CL "[]")" = 400 ] && [ -d "$MINION_HOME/host/worktrees/t3" ]'
 check "web close of a worker with unlanded work is refused with the reason" '[ "$(CL "{\"id\":\"t3\"}")" = 409 ] && jq -e ".refused == true and .ok == false and (.message | test(\"commit.s. on .* not\"))" "$T/close.out" >/dev/null && [ -d "$MINION_HOME/host/worktrees/t3" ] && tmux has-session -t minion-t3'
 check "web close with discard closes it" '[ "$(CL "{\"id\":\"t3\",\"discard\":true}")" = 200 ] && jq -e ".ok == true and .message == \"cleaned up t3\"" "$T/close.out" >/dev/null && [ ! -d "$MINION_HOME/host/worktrees/t3" ] && ! tmux has-session -t minion-t3 2>/dev/null && grep -qx state=closed "$MINION_HOME/tasks/t3/meta"'
-check "web and tui read minion done the same" 'MINION_BIN=x WEB_TOKEN_FILE=/dev/null python3 -I -c "
-import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2]); import server, tui
-cases = [(0, \"cleaned up a\n\", \"\"), (1, \"\", \"minion: not cleaning up a: x (y) (use --discard only if that work should be thrown away)\"), (1, \"\", \"minion: cleanup of a failed: z\"), (1, \"\", \"\")]
-assert all(server.close_result(*c) == tui.close_result(*c) for c in cases)
-" "$ROOT/web" "$ROOT/tui"'
 curl -s -b "$T/jar" "$W/" > "$T/page.html"
 check "the web page marks take-overs with a pill in the list and the header: filled when taken over, outlined when pending or on hold, with the waiting count" 'grep -q "t.summary || \"\", takeBadge(t))));" "$T/page.html" && grep -q "p.title.replaceChildren(selected, stateBadge(t), takeBadge(t));" "$T/page.html" && grep -q "live: { text: \"✋ TAKEN OVER\"" "$T/page.html" && grep -q "\.takeover\.live { background:var(--take); color:var(--bg); }" "$T/page.html" && grep -q "\.takeover\.pending, \.takeover\.editing { color:var(--take); border-style:dashed;" "$T/page.html" && grep -q "· ✉ \${t.queued}" "$T/page.html" && [ "$(grep -c -- "--take:" "$T/page.html")" = 2 ] && ! grep -q "taken over\" : \"\"" "$T/page.html"'
 check "the web page has Close worker, confirmed, and Discard and close, which needs the id typed" 'grep -q "textContent: \"Close worker\"" "$T/page.html" && grep -q "confirm(\`Close \${id}? This stops the worker and removes its worktree.\`)" "$T/page.html" && grep -q "textContent: \"Discard and close…\"" "$T/page.html" && grep -q "typed.trim() !== id" "$T/page.html" && grep -q "if (!isSup) {" "$T/page.html"'

@@ -78,6 +78,7 @@ echo "$WATCHDOG $AWAKE" > "$T/smoke/watchdog.pid"
 cleanup() {
   kill "$WATCHDOG" $AWAKE 2>/dev/null; wait "$WATCHDOG" $AWAKE 2>/dev/null   # (wait: no job notices from bash 3.2)
   tmux kill-server 2>/dev/null
+  if [ -d "$T/remote-tmux" ]; then TMUX_TMPDIR="$T/remote-tmux" tmux kill-server 2>/dev/null; fi
   if [ -d "$T/mv/tmux" ]; then TMUX_TMPDIR="$T/mv/tmux" tmux kill-server 2>/dev/null; fi
   if [ -n "${KEEP:-}" ]; then echo "kept $T"; else rm -rf "$T"; fi
 }

@@ -1,12 +1,12 @@
 # Smoke check migration
 
-Each old check maps to the same check name in the linked scenario. The old line
+Each old check maps to the same check name in the linked test. The old line
 numbers refer to the serial version in commit ed61beb. Checks that call the Slack bridge retain
 all of their named subcases in [bridge.py](bridge.py). No checks were dropped or
-merged. The zsh check has separate pass and skip paths, and the TUI helper failure
-is reported only if the helper run aborts.
+merged. The zsh check has separate pass and skip paths. The unit runner fails if
+the Python helper run aborts or any helper assertion fails.
 
-| Old line | Old check name | Scenario |
+| Old line | Old check name | Location |
 | --- | --- | --- |
 | 122 | project registered | [doctor-home](scenarios/doctor-home.sh) |
 | 123 | project options recorded | [doctor-home](scenarios/doctor-home.sh) |
@@ -100,11 +100,11 @@ is reported only if the helper run aborts.
 | 312 | web lists each task's summary | [web](scenarios/web.sh) |
 | 313 | web page shows summaries as text only | [web](scenarios/web.sh) |
 | 314 | web says where each worker runs | [web](scenarios/web.sh) |
-| 315 | web reads hosts.conf like host_transport | [web](scenarios/web.sh) |
+| 315 | web reads hosts.conf like host_transport | [UI unit tests](unit/ui.py) |
 | 321 | web says each worker's agent and model and where they came from | [web](scenarios/web.sh) |
 | 322 | web shows the supervisor's agent and model from config | [web](scenarios/web.sh) |
 | 323 | web page draws inline Anthropic, OpenAI and Google logos by the agent, fetching nothing | [web](scenarios/web.sh) |
-| 324 | web and tui word the agent line the same | [web](scenarios/web.sh) |
+| 324 | web and tui word the agent line the same | [UI unit tests](unit/ui.py) |
 | 330 | web shows a worker screen | [web](scenarios/web.sh) |
 | 332 | web steers a worker | [web](scenarios/web.sh) |
 | 335 | web messages to the supervisor are tagged web: | [web](scenarios/web.sh) |
@@ -121,72 +121,72 @@ is reported only if the helper run aborts.
 | 346 | the web page shows each kind as a pill with its icon and word | [web](scenarios/web.sh) |
 | 347 | web rejects a foreign origin | [web](scenarios/web.sh) |
 | 350 | tui needs a terminal | [tui](scenarios/tui.sh) |
-| 362 | tui rows: supervisor first, then tasks with usable ids | [tui](scenarios/tui.sh) |
-| 363 | tui counts live tasks like the web page | [tui](scenarios/tui.sh) |
-| 364 | tui shows a finished research task as report ready, kept open, in the success colour | [tui](scenarios/tui.sh) |
-| 367 | tui keeps other states as they are: a ship's done, a working or closed research task | [tui](scenarios/tui.sh) |
-| 370 | tui colours states like the web page | [tui](scenarios/tui.sh) |
-| 371 | tui shows control characters as ? | [tui](scenarios/tui.sh) |
-| 372 | tui status lines get local times and are cleaned | [tui](scenarios/tui.sh) |
-| 373 | tui Enter on the supervisor attaches to it | [tui](scenarios/tui.sh) |
-| 374 | tui t on the supervisor does nothing | [tui](scenarios/tui.sh) |
-| 375 | tui Enter on a worker shows its output | [tui](scenarios/tui.sh) |
-| 376 | tui output goes to less, at the end and following | [tui](scenarios/tui.sh) |
-| 378 | tui the connecting line is less's first line | [tui](scenarios/tui.sh) |
-| 380 | tui t on a headless task asks first | [tui](scenarios/tui.sh) |
-| 381 | tui t on an interactive task takes without asking | [tui](scenarios/tui.sh) |
-| 383 | tui e on a headless task asks, then edits | [tui](scenarios/tui.sh) |
-| 384 | tui e refuses the supervisor, interactive tasks and reviews | [tui](scenarios/tui.sh) |
-| 387 | tui v on a research task opens its report page | [tui](scenarios/tui.sh) |
-| 388 | tui d on a research or review task saves its markdown report | [tui](scenarios/tui.sh) |
-| 390 | tui v: only research tasks have a report page | [tui](scenarios/tui.sh) |
-| 392 | tui d: only research and review tasks have a report | [tui](scenarios/tui.sh) |
-| 394 | tui facts: a research task says v opens its report and d downloads the markdown, a review only d | [tui](scenarios/tui.sh) |
-| 398 | tui key hints list v and d | [tui](scenarios/tui.sh) |
-| 399 | tui mode shows an edit hold | [tui](scenarios/tui.sh) |
-| 400 | tui outside tmux runs the command on the terminal | [tui](scenarios/tui.sh) |
-| 401 | tui inside tmux opens a new window, quoted | [tui](scenarios/tui.sh) |
-| 402 | tui inside tmux an edit window waits for Enter before it closes | [tui](scenarios/tui.sh) |
-| 403 | tui inside tmux the new window prints the connecting line first | [tui](scenarios/tui.sh) |
-| 404 | tui timing log: off by default, a path as given, else state/tui-timing.log | [tui](scenarios/tui.sh) |
-| 406 | tui reads transports like host_transport | [tui](scenarios/tui.sh) |
-| 407 | tui emoji: 💻 local, ☁️ Coder, letters without UTF-8 | [tui](scenarios/tui.sh) |
-| 408 | tui draws emoji only on UTF-8 terminals unless turned off | [tui](scenarios/tui.sh) |
-| 409 | tui connecting line for Coder workers only | [tui](scenarios/tui.sh) |
-| 412 | tui facts: labelled, one per line | [tui](scenarios/tui.sh) |
-| 417 | tui facts: a review shows the PR it reviews, a local worker, taken over | [tui](scenarios/tui.sh) |
-| 418 | tui take state comes from status --json, for any host | [tui](scenarios/tui.sh) |
-| 419 | tui mode of a taken-over worker counts its waiting messages and says how to end it | [tui](scenarios/tui.sh) |
-| 422 | tui take marker: TAKEN (loud) with the waiting count; pending and edit hold quiet; none otherwise | [tui](scenarios/tui.sh) |
-| 428 | tui t goes straight back into a worker already taken over | [tui](scenarios/tui.sh) |
-| 430 | tui facts: unknown hosts and interactive workers | [tui](scenarios/tui.sh) |
-| 431 | tui kind badges: 🚢 ship, 🔬 research, 👀 review, two cells each; letters without emoji | [tui](scenarios/tui.sh) |
-| 434 | tui kind badges differ from each other and from the place icons | [tui](scenarios/tui.sh) |
-| 435 | tui facts: the type line carries the kind's badge and says what it produces | [tui](scenarios/tui.sh) |
-| 437 | tui facts: an unknown kind gets no badge | [tui](scenarios/tui.sh) |
-| 438 | tui agent line: where the agent and model came from | [tui](scenarios/tui.sh) |
-| 439 | tui agent line: flags, and the agent's default model | [tui](scenarios/tui.sh) |
-| 440 | tui agent line: older tasks show no source | [tui](scenarios/tui.sh) |
-| 441 | tui agent line: the supervisor's from config | [tui](scenarios/tui.sh) |
-| 442 | tui agent marks: ✻ claude, ֎ codex, ✦ antigravity, one cell each; none for other agents or without emoji | [tui](scenarios/tui.sh) |
-| 444 | tui facts put the agent mark before the agent line when emoji are on | [tui](scenarios/tui.sh) |
-| 446 | tui facts show the agent line | [tui](scenarios/tui.sh) |
-| 448 | tui m: the template says who gets it and how | [tui](scenarios/tui.sh) |
-| 449 | tui m: comment lines are left out, an empty message cancels | [tui](scenarios/tui.sh) |
-| 450 | tui m: $VISUAL, then $EDITOR, then vi | [tui](scenarios/tui.sh) |
-| 451 | tui m: sends with minion send <id> - (text on stdin) | [tui](scenarios/tui.sh) |
-| 452 | tui facts: the summary comes first, wrapped like any fact; none for older tasks | [tui](scenarios/tui.sh) |
-| 455 | tui wraps by terminal columns: wide characters count two, nothing is lost | [tui](scenarios/tui.sh) |
-| 458 | tui wraps emoji and long words within the width | [tui](scenarios/tui.sh) |
-| 459 | tui cuts text to columns, drops emoji selectors and expands tabs | [tui](scenarios/tui.sh) |
-| 460 | tui x on the supervisor says it can't be closed | [tui](scenarios/tui.sh) |
-| 461 | tui x on a closed or cleaned-up task says so | [tui](scenarios/tui.sh) |
-| 464 | tui x on a worker asks first, then runs minion done | [tui](scenarios/tui.sh) |
-| 465 | tui key hints list x close | [tui](scenarios/tui.sh) |
-| 466 | tui reads minion done: closed, refused with the reason, or failed | [tui](scenarios/tui.sh) |
-| 471 | tui the discard confirmation gives the reason and asks for the id | [tui](scenarios/tui.sh) |
-| 472 | tui PRs with their states, or the single pr | [tui](scenarios/tui.sh) |
-| 475 | tui helpers ran (failure only) | [tui](scenarios/tui.sh) |
+| 362 | tui rows: supervisor first, then tasks with usable ids | [UI unit tests](unit/ui.py) |
+| 363 | tui counts live tasks like the web page | [UI unit tests](unit/ui.py) |
+| 364 | tui shows a finished research task as report ready, kept open, in the success colour | [UI unit tests](unit/ui.py) |
+| 367 | tui keeps other states as they are: a ship's done, a working or closed research task | [UI unit tests](unit/ui.py) |
+| 370 | tui colours states like the web page | [UI unit tests](unit/ui.py) |
+| 371 | tui shows control characters as ? | [UI unit tests](unit/ui.py) |
+| 372 | tui status lines get local times and are cleaned | [UI unit tests](unit/ui.py) |
+| 373 | tui Enter on the supervisor attaches to it | [UI unit tests](unit/ui.py) |
+| 374 | tui t on the supervisor does nothing | [UI unit tests](unit/ui.py) |
+| 375 | tui Enter on a worker shows its output | [UI unit tests](unit/ui.py) |
+| 376 | tui output goes to less, at the end and following | [UI unit tests](unit/ui.py) |
+| 378 | tui the connecting line is less's first line | [UI unit tests](unit/ui.py) |
+| 380 | tui t on a headless task asks first | [UI unit tests](unit/ui.py) |
+| 381 | tui t on an interactive task takes without asking | [UI unit tests](unit/ui.py) |
+| 383 | tui e on a headless task asks, then edits | [UI unit tests](unit/ui.py) |
+| 384 | tui e refuses the supervisor, interactive tasks and reviews | [UI unit tests](unit/ui.py) |
+| 387 | tui v on a research task opens its report page | [UI unit tests](unit/ui.py) |
+| 388 | tui d on a research or review task saves its markdown report | [UI unit tests](unit/ui.py) |
+| 390 | tui v: only research tasks have a report page | [UI unit tests](unit/ui.py) |
+| 392 | tui d: only research and review tasks have a report | [UI unit tests](unit/ui.py) |
+| 394 | tui facts: a research task says v opens its report and d downloads the markdown, a review only d | [UI unit tests](unit/ui.py) |
+| 398 | tui key hints list v and d | [UI unit tests](unit/ui.py) |
+| 399 | tui mode shows an edit hold | [UI unit tests](unit/ui.py) |
+| 400 | tui outside tmux runs the command on the terminal | [UI unit tests](unit/ui.py) |
+| 401 | tui inside tmux opens a new window, quoted | [UI unit tests](unit/ui.py) |
+| 402 | tui inside tmux an edit window waits for Enter before it closes | [UI unit tests](unit/ui.py) |
+| 403 | tui inside tmux the new window prints the connecting line first | [UI unit tests](unit/ui.py) |
+| 404 | tui timing log: off by default, a path as given, else state/tui-timing.log | [UI unit tests](unit/ui.py) |
+| 406 | tui reads transports like host_transport | [UI unit tests](unit/ui.py) |
+| 407 | tui emoji: 💻 local, ☁️ Coder, letters without UTF-8 | [UI unit tests](unit/ui.py) |
+| 408 | tui draws emoji only on UTF-8 terminals unless turned off | [UI unit tests](unit/ui.py) |
+| 409 | tui connecting line for Coder workers only | [UI unit tests](unit/ui.py) |
+| 412 | tui facts: labelled, one per line | [UI unit tests](unit/ui.py) |
+| 417 | tui facts: a review shows the PR it reviews, a local worker, taken over | [UI unit tests](unit/ui.py) |
+| 418 | tui take state comes from status --json, for any host | [UI unit tests](unit/ui.py) |
+| 419 | tui mode of a taken-over worker counts its waiting messages and says how to end it | [UI unit tests](unit/ui.py) |
+| 422 | tui take marker: TAKEN (loud) with the waiting count; pending and edit hold quiet; none otherwise | [UI unit tests](unit/ui.py) |
+| 428 | tui t goes straight back into a worker already taken over | [UI unit tests](unit/ui.py) |
+| 430 | tui facts: unknown hosts and interactive workers | [UI unit tests](unit/ui.py) |
+| 431 | tui kind badges: 🚢 ship, 🔬 research, 👀 review, two cells each; letters without emoji | [UI unit tests](unit/ui.py) |
+| 434 | tui kind badges differ from each other and from the place icons | [UI unit tests](unit/ui.py) |
+| 435 | tui facts: the type line carries the kind's badge and says what it produces | [UI unit tests](unit/ui.py) |
+| 437 | tui facts: an unknown kind gets no badge | [UI unit tests](unit/ui.py) |
+| 438 | tui agent line: where the agent and model came from | [UI unit tests](unit/ui.py) |
+| 439 | tui agent line: flags, and the agent's default model | [UI unit tests](unit/ui.py) |
+| 440 | tui agent line: older tasks show no source | [UI unit tests](unit/ui.py) |
+| 441 | tui agent line: the supervisor's from config | [UI unit tests](unit/ui.py) |
+| 442 | tui agent marks: ✻ claude, ֎ codex, ✦ antigravity, one cell each; none for other agents or without emoji | [UI unit tests](unit/ui.py) |
+| 444 | tui facts put the agent mark before the agent line when emoji are on | [UI unit tests](unit/ui.py) |
+| 446 | tui facts show the agent line | [UI unit tests](unit/ui.py) |
+| 448 | tui m: the template says who gets it and how | [UI unit tests](unit/ui.py) |
+| 449 | tui m: comment lines are left out, an empty message cancels | [UI unit tests](unit/ui.py) |
+| 450 | tui m: $VISUAL, then $EDITOR, then vi | [UI unit tests](unit/ui.py) |
+| 451 | tui m: sends with minion send <id> - (text on stdin) | [UI unit tests](unit/ui.py) |
+| 452 | tui facts: the summary comes first, wrapped like any fact; none for older tasks | [UI unit tests](unit/ui.py) |
+| 455 | tui wraps by terminal columns: wide characters count two, nothing is lost | [UI unit tests](unit/ui.py) |
+| 458 | tui wraps emoji and long words within the width | [UI unit tests](unit/ui.py) |
+| 459 | tui cuts text to columns, drops emoji selectors and expands tabs | [UI unit tests](unit/ui.py) |
+| 460 | tui x on the supervisor says it can't be closed | [UI unit tests](unit/ui.py) |
+| 461 | tui x on a closed or cleaned-up task says so | [UI unit tests](unit/ui.py) |
+| 464 | tui x on a worker asks first, then runs minion done | [UI unit tests](unit/ui.py) |
+| 465 | tui key hints list x close | [UI unit tests](unit/ui.py) |
+| 466 | tui reads minion done: closed, refused with the reason, or failed | [UI unit tests](unit/ui.py) |
+| 471 | tui the discard confirmation gives the reason and asks for the id | [UI unit tests](unit/ui.py) |
+| 472 | tui PRs with their states, or the single pr | [UI unit tests](unit/ui.py) |
+| 475 | tui helpers ran (failure only) | [UI unit tests](unit/ui.py) |
 | 478 | tui lists the supervisor and tasks, local ones with 💻 and their kind's badge | [tui](scenarios/tui.sh) |
 | 480 | tui shows the supervisor's agent and model | [tui](scenarios/tui.sh) |
 | 481 | tui emoji keep the columns straight | [tui](scenarios/tui.sh) |
@@ -211,7 +211,7 @@ is reported only if the helper run aborts.
 | 556 | web close refuses the supervisor and bad requests | [web](scenarios/web.sh) |
 | 557 | web close of a worker with unlanded work is refused with the reason | [web](scenarios/web.sh) |
 | 558 | web close with discard closes it | [web](scenarios/web.sh) |
-| 559 | web and tui read minion done the same | [web](scenarios/web.sh) |
+| 559 | web and tui read minion done the same | [UI unit tests](unit/ui.py) |
 | 565 | the web page marks take-overs with a pill in the list and the header: filled when taken over, outlined when pending or on hold, with the waiting count | [web](scenarios/web.sh) |
 | 566 | the web page has Close worker, confirmed, and Discard and close, which needs the id typed | [web](scenarios/web.sh) |
 | 570 | tui footer lists x close | [tui](scenarios/tui.sh) |
