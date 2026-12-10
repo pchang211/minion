@@ -108,7 +108,10 @@ cmd_slack() {
           {type:"button", text:{type:"plain_text", text:"Hold"}, action_id:"minion_hold", value:($id + ":" + $n)}]}]')
       slack_post "$ch" "${ts:--}" "$id is ready to merge: $pr" "$blocks" >/dev/null && echo "asked"
       ;;
-    *) die "usage: minion slack reply|post|thread|ask-merge ..." ;;
+    propose-line) slack_propose_line "$@" ;;   # <id> <line>
+    post-line) slack_post_line "$@" ;;         # <id> [--text <line>]
+    skip-line) slack_skip_line "$@" ;;         # <id>
+    *) die "usage: minion slack reply|post|thread|ask-merge|propose-line|post-line|skip-line ..." ;;
   esac
 }
 
@@ -286,6 +289,96 @@ slack_dm_requested() {  # <id> <user>
   ch=$(meta_get "$id" slack_channel); ts=$(meta_get "$id" slack_ts); pr=$(meta_get "$id" review_pr)
   slack_dm_post "$id" "<@$who> asked for a review of <$pr> in <#$ch> (<https://slack.com/archives/$ch/p${ts//./}|their thread>). I'm on it; what it finds, and any call for you, will follow in this thread." "" \
     || warn "could not DM the owner about $id"
+}
+
+# ---- A quiet review's result line in its shared thread ----
+# Nothing goes to a shared thread without the owner's approval. The supervisor
+# drafts the one result line and proposes it: it is stored (thread_line) and, with
+# review DMs on, shown in the review's DM thread with Post to thread / Don't post
+# buttons. The owner's approval (a button, a "thread: <own words>" reply there, or
+# the word in the supervisor's chat) posts it once (thread_line_done=posted|skipped);
+# whichever comes second is refused with exit 3. It works on a cleaned-up task too,
+# so the buttons keep working after minion done.
+
+slack_line_task() {  # <id>: a review bound to a shared thread, or die
+  task_exists "$1" || die "no task $1"
+  [ "$(meta_get "$1" kind)" = review ] && [ -n "$(meta_get "$1" slack_ts)" ] \
+    && case "$(meta_get "$1" slack_channel)" in D*|'') false ;; *) true ;; esac \
+    || die "$1 is not a review in a shared Slack thread; reply there with: minion slack reply <channel>:<thread_ts> <text>"
+}
+
+slack_line_refuse_done() {  # <id>: exit 3 when the line was already posted or skipped
+  local d; d=$(meta_get "$1" thread_line_done)
+  [ -n "$d" ] || return 0
+  printf 'already %s from %s at %s\n' "${d%%|*}" "$(printf '%s' "$d" | cut -d'|' -f2)" "$(printf '%s' "$d" | cut -d'|' -f3)" >&2
+  exit 3
+}
+
+# Edit the proposal in the DM: buttons gone, what happened shown.
+slack_line_settle() {  # <id> <text>
+  local ts; ts=$(meta_get "$1" thread_line_ts)
+  [ -n "$ts" ] && slack_dm_ready || return 0
+  slack_update "$(cat "$STATE_DIR/slack.dm")" "$ts" "$2" || warn "could not update the result line proposal for $1"
+}
+
+slack_propose_line() {  # <id> <line>
+  local id=${1:-} line=${2:-} ch ts blocks esc
+  [ -n "$id" ] && [ -n "$line" ] || die "usage: minion slack propose-line <id> \"<line>\""
+  slack_line_task "$id"; slack_line_refuse_done "$id"
+  line=$(printf '%s' "$line" | tr '\n' ' ')
+  meta_set "$id" thread_line "$line"
+  if slack_dm_wanted "$id" && slack_dm_ready; then
+    ch=$(meta_get "$id" slack_channel); ts=$(meta_get "$id" slack_ts)
+    esc=$(printf '%s' "$line" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    blocks=$(jq -nc --arg id "$id" --arg where "<https://slack.com/archives/$ch/p${ts//./}|the thread in <#$ch>>" --arg line "$esc" '[
+      {type: "section", text: {type: "mrkdwn", text: ("Post this result in \($where)?\n>" + $line)}},
+      {type: "actions", elements: [
+        {type: "button", style: "primary", text: {type: "plain_text", text: "Post to thread"}, action_id: "minion_line_post", value: $id},
+        {type: "button", text: {type: "plain_text", text: "Don'"'"'t post"}, action_id: "minion_line_skip", value: $id}]},
+      {type: "context", elements: [{type: "mrkdwn", text: "Or reply here with `thread: <your own wording>` to post that instead."}]}]')
+    ts=$(slack_post "$(cat "$STATE_DIR/slack.dm")" "$(meta_get "$id" slack_dm_ts)" "Post this result in the shared thread? $line" "$blocks") \
+      && [ -n "$ts" ] && [ "$ts" != null ] && meta_set "$id" thread_line_ts "$ts" \
+      || warn "could not show the proposed line in the user's Slack DM"
+  fi
+  if [ -n "$(meta_get "$id" thread_line_ts)" ]; then echo "proposed (also in the user's Slack DM, with Post to thread / Don't post)"
+  else echo "proposed"; fi
+}
+
+slack_post_line() {  # <id> [--text <line>]
+  local id=${1:-} text='' from=${MINION_FROM:-cli}
+  [ -n "$id" ] || die "usage: minion slack post-line <id> [--text \"<line>\"]"
+  shift
+  case "${1:-}" in --text) text=${2:-}; [ -n "$text" ] || die "usage: minion slack post-line <id> [--text \"<line>\"]" ;; '') ;; *) die "usage: minion slack post-line <id> [--text \"<line>\"]" ;; esac
+  slack_line_task "$id"
+  [ -n "$text" ] || text=$(meta_get "$id" thread_line)
+  [ -n "$text" ] || die "no line proposed for $id yet (minion slack propose-line)"
+  text=$(printf '%s' "$text" | tr '\n' ' ')
+  slack_line_lock "$id"; slack_line_refuse_done "$id"
+  slack_post "$(meta_get "$id" slack_channel)" "$(meta_get "$id" slack_ts)" "$text" >/dev/null || die "posting to the thread failed; nothing recorded"
+  meta_set "$id" thread_line_done "posted|$from|$(date +%H:%M)"
+  [ "$from" = cli ] || sup_post "[$id] result line posted to the shared Slack thread (from $from): $text"
+  slack_line_settle "$id" "Posted to the shared thread: $text"
+  echo "posted"
+}
+
+slack_skip_line() {  # <id>
+  local id=${1:-} from=${MINION_FROM:-cli}
+  [ -n "$id" ] || die "usage: minion slack skip-line <id>"
+  slack_line_task "$id"; slack_line_lock "$id"; slack_line_refuse_done "$id"
+  meta_set "$id" thread_line_done "skipped|$from|$(date +%H:%M)"
+  [ "$from" = cli ] || sup_post "[$id] result line not posted to the shared Slack thread: the user chose not to (from $from)"
+  slack_line_settle "$id" "Not posted to the shared thread."
+  echo "skipped"
+}
+
+slack_line_lock() {  # <id>: one post-line or skip-line at a time (button and chat together)
+  local lock="$TASKS_DIR/$1/line.lock" i=0
+  until mkdir "$lock" 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -lt 50 ] || die "another answer about $1's result line is being recorded; try again"
+    sleep 0.1
+  done
+  # shellcheck disable=SC2064   # expanded now: the path is gone by the time the shell exits
+  trap "rmdir $(shq "$lock") 2>/dev/null" EXIT
 }
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }

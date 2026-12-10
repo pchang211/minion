@@ -160,6 +160,19 @@ def press(action_id, value, ticked=(), user=OWNER):
                                "state": {"values": {"pick": {"minion_pick": {"type": "checkboxes", "selected_options": opts}}}}}, OWNER)
 
 
+def line_press(action_id, value, user=OWNER):
+    return bridge.line_action({"type": "block_actions", "user": {"id": user}, "actions": [{"action_id": action_id, "value": value}]}, OWNER)
+
+
+LINE_BOUND = {("DOWN", "77.1"): [("rv5", True)], ("DOWN", "78.1"): [("rv4", True), ("rv6", False)], ("DOWN", "76.1"): [("w2", False)]}
+LINE_KIND = {"rv4": "review", "rv5": "review", "rv6": "review", "w2": "ship"}
+
+
+def line_reply(text, thread_ts="77.1", **kw):
+    event = {"type": "message", "channel_type": "im", "user": OWNER, "channel": "DOWN", "ts": "79.1", "thread_ts": thread_ts, "text": text, **kw}
+    return bridge.line_reply(event, OWNER, lambda c, t: LINE_BOUND.get((c, t), []), LINE_KIND.get)
+
+
 REVIEW = {"CREV"}
 ROOTS = {("CREV", "500.1"): "Could someone review https://github.com/acme/api/pull/7 please?\nthanks"}
 BOUND[("CREV", "600.1")] = "w3"
@@ -260,6 +273,16 @@ CASES = {
     "card-post-none": lambda: press("minion_post_none", "rv9:1", ("3",))
         == (["decide", "rv9", "post: none", "--from", "slack-dm", "--seq", "1", "--words", "Post none"], None),
     "card-nothing-ticked": lambda: press("minion_post_selected", "rv9:2") == (None, "Tick at least one finding, or press Post none."),
+    # A proposed result line: its buttons, and the owner's own wording as a "thread:" reply
+    "line-buttons": lambda: line_press("minion_line_post", "rv5") == ["slack", "post-line", "rv5"]
+        and line_press("minion_line_skip", "rv5") == ["slack", "skip-line", "rv5"]
+        and line_press("minion_line_post", "rv5", user="USOMEONE") is None
+        and line_press("minion_line_post", "rv5; rm -rf /") is None and line_press("minion_merge", "rv5:1") is None,
+    "line-thread-reply": lambda: line_reply("thread: Risk LOW; posted 2 comments.\nThanks") == ["slack", "post-line", "rv5", "--text", "Risk LOW; posted 2 comments. Thanks"]
+        and line_reply("Thread:  mine", thread_ts="78.1") == ["slack", "post-line", "rv6", "--text", "mine"]
+        and line_reply("post: 1") is None and line_reply("thread: x", thread_ts="99.1") is None
+        and line_reply("thread: x", user="USOMEONE") is None and line_reply("thread: x", channel_type="channel") is None
+        and line_reply("thread: x", thread_ts="") is None and line_reply("thread: x", thread_ts="76.1") is None,
     "card-others-ignored": lambda: press("minion_post_all", "rv9:2:3", user="USOMEONE") is None
         and press("minion_pick", "") is None and press("minion_merge", "w1:1") is None
         and press("minion_post_none", "rv9:x") is None,

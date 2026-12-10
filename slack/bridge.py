@@ -12,6 +12,8 @@ translates events.
                                         (a review's DM thread, where its decisions and results land, counts as bound)
   any other message                   -> minion send supervisor "<channel>:<thread_ts> <text>" (arrives as "slack: ...")
   a review card's Post selected / Post all / Post none -> minion decide <task> "post: 3,6|post: none" --from slack-dm --seq <n>
+  a proposed result line's Post to thread / Don't post -> minion slack post-line|skip-line <task>
+  "thread: <text>" in a review's DM thread -> minion slack post-line <task> --text "<text>" (also after cleanup)
   Merge button                       -> minion merge <task> --pr <n> --approved "Slack Merge button pressed by <user> ..."
   Hold button                        -> minion send supervisor "..."
   owner reacts :<SLACK_FLAG_EMOJI>: (default :warning:) to a bot message -> minion send supervisor "flagged: <task|task (closed)|->: <channel>:<ts> ..." (once per message)
@@ -194,6 +196,40 @@ def post_action(payload: dict, owner: str) -> Optional[tuple]:
             answer, words = "post: " + ",".join(nums), "Post selected: " + ", ".join("#" + n for n in nums)
         return ["decide", task, answer, "--from", "slack-dm", "--seq", seq, "--words", words], None
     return None
+
+
+LINE_BUTTONS = {"minion_line_post": "post-line", "minion_line_skip": "skip-line"}
+
+
+def line_action(payload: dict, owner: str) -> Optional[list]:
+    """A press of Post to thread / Don't post on a proposed result line: the `minion slack` argv, or None."""
+    if (payload.get("user") or {}).get("id") != owner:
+        return None
+    for a in payload.get("actions") or []:
+        sub, task = LINE_BUTTONS.get(a.get("action_id", "")), a.get("value") or ""
+        if sub and re.fullmatch(r"[a-z0-9][a-z0-9-]*", task):
+            return ["slack", sub, task]
+    return None
+
+
+def line_reply(event: dict, owner: str, bound: Callable[[str, str], list],
+               kind_of: Callable[[str], str] = task_kind) -> Optional[list]:
+    """The owner's "thread: <text>" reply in a review's DM thread: post that text as the result line
+    in its shared thread (`minion slack post-line <task> --text`). bound is bound_tasks: a cleaned-up
+    review counts too, since the line is often approved after the review is closed."""
+    if event.get("bot_id") or event.get("subtype") or event.get("user") != owner:
+        return None
+    if event.get("type") != "message" or event.get("channel_type") != "im" or not event.get("thread_ts"):
+        return None
+    m = re.match(r"\s*thread:\s*(.+)", event.get("text") or "", re.I | re.S)
+    if not m:
+        return None
+    tasks = bound(event.get("channel", ""), event["thread_ts"])
+    live = [t for t, archived in tasks if not archived]
+    task = live[0] if live else (tasks[0][0] if tasks else "")
+    if not task or kind_of(task) != "review":
+        return None
+    return ["slack", "post-line", task, "--text", " ".join(m.group(1).split())]
 
 
 def respond(response_url: str, text: str) -> None:
@@ -485,6 +521,18 @@ def main() -> int:
             if msg:
                 minion("send", "supervisor", msg)
             return
+        lr = line_reply(event, OWNER, bound_tasks)
+        if lr:
+            rc, out = minion(*lr, source="slack-dm")
+            if rc == 0:
+                ack_eyes(event.get("channel", ""), event.get("ts", ""))
+            else:
+                try:
+                    web.chat_postMessage(channel=event.get("channel", ""), thread_ts=event.get("thread_ts"),
+                                         text="Not posted: " + (out.replace("minion: ", "").strip() or "it failed"))
+                except Exception as exc:
+                    log(f"chat.postMessage failed: {exc!r}")
+            return
         r = route(event, me, OWNER, task_for_thread)
         if r:
             argv = command(r, event.get("channel_type", ""))
@@ -512,6 +560,13 @@ def main() -> int:
     def on_action(payload: dict) -> None:
         user = payload.get("user", {}).get("id")
         if user != OWNER:
+            return
+        line = line_action(payload, OWNER)
+        if line:
+            # On success minion edits the proposal itself (buttons gone, what happened shown).
+            rc, out = minion(*line, source="slack-dm")
+            if rc != 0:
+                respond(payload.get("response_url", ""), "Not done: " + (out.replace("minion: ", "").strip() or "it failed"))
             return
         post = post_action(payload, OWNER)
         if post:
