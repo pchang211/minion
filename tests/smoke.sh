@@ -96,7 +96,7 @@ WATCHDOG=$!; AWAKE=
 command -v caffeinate >/dev/null 2>&1 && { caffeinate -i -w $$ & AWAKE=$!; }
 echo "$WATCHDOG $AWAKE" > "$T/smoke/watchdog.pid"
 cleanup() {
-  kill "$WATCHDOG" $AWAKE 2>/dev/null
+  kill "$WATCHDOG" $AWAKE 2>/dev/null; wait "$WATCHDOG" $AWAKE 2>/dev/null   # (wait: no job notices from bash 3.2)
   tmux kill-server 2>/dev/null; if [ -n "${KEEP:-}" ]; then echo "kept $T"; else rm -rf "$T"; fi
 }
 trap cleanup EXIT
