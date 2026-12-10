@@ -1189,6 +1189,33 @@ slack_ts=8.1
 : > "$T/card.slack"; CARDLIB "handle_status_line rdg '15 $RDQ'"
 check "a review whose thread is the DM gets its card there, in place of the plain line" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "post|D3|8.1" ] && CARD 1 | jq -e "any(.[]; .block_id == \"answer\")" >/dev/null && [ -z "$(RDM rdg slack_dm_ts)" ] && [ "$(RDM rdg dm_card_ts)" = 60.1 ]'
 check "the review brief has the worker write findings.json before each decision or result" 'B=$ROOT/templates/dod-review.md; grep -q "^# Write findings.json" "$B" && grep -q "Before every .needs-decision:. or .done:. report" "$B" && grep -q "\"action\": \"decide\"" "$B"'
+# A quiet review's result line: proposed in the DM with buttons, posted to the shared thread once
+LINELIB() { DM="$T/line.slack" LIB eval "SLACK_ENABLED=1; SLACK_BOT_TOKEN=x; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" \"\${4:-}\" >> \"\$DM\"; echo 70.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; }; $1"; }
+RDMETA rdl 'slack_channel=CREV
+slack_ts=8.1
+slack_dm_ts=50.9
+'
+LINE="Risk LOW; posted 1 comment (https://github.com/example/demo/pull/5#pullrequestreview-1). #2 HIGH db/m.py:12 drops the index, already raised by dev2."
+: > "$T/line.slack"; LINELIB "cmd_slack propose-line rdl '$LINE' > \"\$DM.out\""
+check "propose-line stores the line and shows it in the review's DM thread with Post to thread / Don't post" '[ "$(RDM rdl thread_line)" = "$LINE" ] && [ "$(cut -d"|" -f1-3 "$T/line.slack")" = "post|DOWN|50.9" ] && cut -d"|" -f5- "$T/line.slack" | jq -e "([.[1].elements[] | [.action_id, .value]] == [[\"minion_line_post\", \"rdl\"], [\"minion_line_skip\", \"rdl\"]]) and (.[0].text.text | contains(\"<https://slack.com/archives/CREV/p81|the thread in <#CREV>>\") and contains(\">$LINE\"))" >/dev/null && [ "$(RDM rdl thread_line_ts)" = 70.1 ] && grep -q "Post to thread / Don.t post" "$T/line.slack.out"'
+check "... and nothing goes to the shared thread yet" '! grep -q "^post|CREV|" "$T/line.slack"'
+: > "$T/line.slack"; LINELIB "( MINION_FROM=slack-dm cmd_slack post-line rdl >/dev/null )"
+check "Post to thread posts it once in the shared thread, tells the supervisor and settles the proposal" '[ "$(sed -n 1p "$T/line.slack")" = "post|CREV|8.1|$LINE|" ] && [ "$(sed -n 2p "$T/line.slack")" = "update|DOWN|70.1|Posted to the shared thread: $LINE" ] && RDM rdl thread_line_done | grep -q "^posted|slack-dm|" && grep -rqF "[rdl] result line posted to the shared Slack thread (from slack-dm): $LINE" "$MINION_HOME/supervisor/inbox"'
+: > "$T/line.slack"; LINELIB "( cmd_slack post-line rdl --text 'again' ) 2>\"\$DM.err\"; echo \$? > \"\$DM.rc\"; ( cmd_slack skip-line rdl ) 2>>\"\$DM.err\"; echo \$? >> \"\$DM.rc\""
+check "a second post, or Don't post after it, is refused with exit 3 and posts nothing" '[ "$(cat "$T/line.slack.rc" | tr "\n" " ")" = "3 3 " ] && [ ! -s "$T/line.slack" ] && grep -q "^already posted from slack-dm at" "$T/line.slack.err"'
+RDMETA rdm 'slack_channel=CREV
+slack_ts=8.2
+archived=1
+'
+: > "$T/line.slack"; LINELIB "cmd_slack propose-line rdm 'Risk LOW; no concerns found.' >/dev/null; ( MINION_FROM=slack-dm cmd_slack post-line rdm --text 'Risk LOW, nothing to add.' >/dev/null )"
+check "the owner's own wording (a thread: reply) is posted instead, even after the review was cleaned up" 'grep -qx "post|CREV|8.2|Risk LOW, nothing to add.|" "$T/line.slack" && RDM rdm thread_line_done | grep -q "^posted|"'
+RDMETA rdn 'slack_channel=CREV
+slack_ts=8.3
+'
+: > "$T/line.slack"; LINELIB "cmd_slack propose-line rdn 'x' >/dev/null; ( MINION_FROM=slack-dm cmd_slack skip-line rdn >/dev/null ); ( cmd_slack post-line rdn ) 2>/dev/null; echo \$? > \"\$DM.rc\""
+check "Don't post records it, and a later post is refused" 'RDM rdn thread_line_done | grep -q "^skipped|slack-dm|" && [ "$(cat "$T/line.slack.rc")" = 3 ] && ! grep -q "^post|CREV|8.3" "$T/line.slack" && grep -q "^update|DOWN|.*|Not posted to the shared thread.$" "$T/line.slack"'
+check "propose-line is only for a review in a shared thread" '! LINELIB "cmd_slack propose-line rd3 x" 2>/dev/null && ! LINELIB "cmd_slack propose-line rd2 x" 2>/dev/null'
+check "the supervisor contract proposes the result line, and posts it only on approval, once" 'A=$MINION_HOME/supervisor/AGENTS.md; grep -q "minion slack propose-line <id> \"<line>\"" "$A" && grep -q "minion slack post-line <id>" "$A" && grep -q "minion slack skip-line <id>" "$A" && ! grep -q "post it with .minion slack reply" "$A"'
 rm -f "$MINION_HOME/state/slack.dm"
 
 # A merge reaches Slack as one post from minion, whatever merged it: which PR, what the
@@ -1246,6 +1273,7 @@ check "... and a quiet review's shared thread obeys only the owner's @mention" '
 check "the Slack bridge sends a review's post: answer through minion decide, from the DM or the shared thread" 'BR review-post-decides review-dm-thread'
 check "a review card's Post selected / Post all / Post none buttons answer through minion decide for that card's question" 'BR card-post-selected card-post-all card-post-none'
 check "... nothing ticked sends nothing; others' presses, checkboxes and other buttons are not answers" 'BR card-nothing-ticked card-others-ignored'
+check "a proposed result line's buttons, and a thread: reply in a review's DM thread, post it through minion (cleaned-up reviews too)" 'BR line-buttons line-thread-reply'
 
 # Workers' instructions are standing instructions on every launch and turn (they hold after compaction)
 printf 'Rule one.\nSay "hi" & stop.\n' > "$T/brief.md"
