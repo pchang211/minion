@@ -131,6 +131,27 @@ def flag_prefers_live():
         (bridge.HOME / "tasks" / "w7" / "meta").unlink()
 
 
+KIND = {"rv8": "review", "rv9": "review", "w2": "ship"}
+
+
+def review_dm_thread():
+    """A review's DM thread (slack_dm_ts in the owner's DM) is bound to it: replies there reach it,
+    and its kind is read from its record. The same ts in another channel is not."""
+    (bridge.HOME / "state").mkdir(parents=True, exist_ok=True)
+    (bridge.HOME / "state" / "slack.dm").write_text("DOWN\n")
+    (bridge.HOME / "tasks" / "rv5").mkdir(parents=True, exist_ok=True)
+    (bridge.HOME / "tasks" / "rv5" / "meta").write_text("id=rv5\nkind=review\nslack_channel=CREV\nslack_ts=1.1\nslack_dm_ts=77.1\n")
+    try:
+        reply = {"type": "message", "channel_type": "im", "user": OWNER, "channel": "DOWN", "ts": "77.5", "thread_ts": "77.1", "text": "post: 2"}
+        r = bridge.route(reply, ME, OWNER, bridge.task_for_thread)
+        return (r == ("rv5", "post: 2") and bridge.command(r, "im") == ["decide", "rv5", "post: 2", "--from", "slack-dm"]
+                and bridge.task_for_thread("CREV", "1.1") == "rv5" and bridge.task_for_thread("DOTHER", "77.1") == ""
+                and bridge.task_for_flag("DOWN", "77.1") == "rv5" and bridge.task_kind("nosuch") == "")
+    finally:
+        (bridge.HOME / "tasks" / "rv5" / "meta").unlink()
+        (bridge.HOME / "state" / "slack.dm").unlink()
+
+
 REVIEW = {"CREV"}
 ROOTS = {("CREV", "500.1"): "Could someone review https://github.com/acme/api/pull/7 please?\nthanks"}
 BOUND[("CREV", "600.1")] = "w3"
@@ -214,6 +235,15 @@ CASES = {
         and review("post: 1", thread_ts="650.1", etype="message") == (None, None)
         and review("post: 1", user=OWNER, thread_ts="650.1", etype="message") == (None, None)
         and review(f"<@{ME}> post: none", user=OWNER, thread_ts="650.1") == (("rv8", "post: none"), None),
+    # Answers count once: a review's post: reply goes through minion decide, from the DM or the
+    # shared thread; other replies, other kinds and the supervisor still use minion send.
+    "review-post-decides": lambda: bridge.command(("rv9", "post: 1,3 (soften #3)"), "im", KIND.get)
+        == ["decide", "rv9", "post: 1,3 (soften #3)", "--from", "slack-dm"]
+        and bridge.command(("rv8", " Post: none"), "", KIND.get) == ["decide", "rv8", "Post: none", "--from", "slack-thread"]
+        and bridge.command(("rv9", "why #3?"), "im", KIND.get) == ["send", "rv9", "why #3?"]
+        and bridge.command(("w2", "post: 1"), "im", KIND.get) == ["send", "w2", "post: 1"]
+        and bridge.command(("supervisor", "D1:1.1 post: 1"), "im", KIND.get) == ["send", "supervisor", "D1:1.1 post: 1"],
+    "review-dm-thread": review_dm_thread,
     "review-channels-parsed": lambda: bridge.parse_channels("C0123ABCD, #code-reviews  G0456EFGH,") == ["C0123ABCD", "code-reviews", "G0456EFGH"]
         and [bridge.is_channel_id(c) for c in ("C0123ABCD", "code-reviews", "G0456EFGH")] == [True, False, True],
 }

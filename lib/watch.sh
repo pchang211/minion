@@ -56,13 +56,18 @@ slack_quiet() {  # <id>
   case "$ch" in D*) return 1 ;; esac
 }
 
+# A review's decisions and results also go to the owner's Slack DM (slack_dm_wanted,
+# lib/slack.sh); the supervisor's line then says so, and it still relays them as usual.
 forward_event() {  # <id> <state> <message>
-  local id=$1 st=$2 msg=$3
+  local id=$1 st=$2 msg=$3 dm=''
+  case "$st" in
+    needs-decision|done|blocked|failed) slack_dm_wanted "$id" && slack_dm_event "$id" "$st" "$msg" && dm="sent to the user's Slack DM" ;;
+  esac
   if slack_quiet "$id"; then
-    sup_post "[$id] $st: $msg [quiet: not posted to the shared Slack thread $(meta_get "$id" slack_channel):$(meta_get "$id" slack_ts)]"
+    sup_post "[$id] $st: $msg [quiet: not posted to the shared Slack thread $(meta_get "$id" slack_channel):$(meta_get "$id" slack_ts)${dm:+; $dm}]"
     return 0
   fi
-  sup_post "[$id] $st: $msg"
+  sup_post "[$id] $st: $msg${dm:+ [$dm]}"
   # Once minion has posted a task's final "finished" message, the worker's own
   # "done" line after it says nothing new, so it goes to the supervisor only.
   [ "$st" = done ] && [ "$(meta_get "$id" slack_final)" = 1 ] && return 0
@@ -113,6 +118,10 @@ handle_status_line() {  # <id> <line>
   # A ship's PRs are recorded only from its own `pr:` / `ready:` reports, so a PR
   # mentioned in passing (e.g. "blocked: waiting for #123") is never mistaken for one.
   if [ "$(meta_get "$id" kind)" = ship ]; then case "$st" in pr|ready) record_pr "$id" "$msg" ;; esac; fi
+  # Each question a review asks is numbered, so minion decide takes one answer per question.
+  if [ "$st" = needs-decision ] && [ "$(meta_get "$id" kind)" = review ]; then
+    case "$msg" in "review of "*) local seq; seq=$(meta_get "$id" dm_seq); meta_set "$id" dm_seq $(( ${seq:-0} + 1 )) ;; esac
+  fi
   [ "$st" = working ] && return 0
   forward_event "$id" "$st" "$msg"
 }
@@ -139,6 +148,7 @@ $body
 EOF
   fi
 
+  [ "$SLACK_ENABLED" = 1 ] && slack_dm_retry "$id"
   local state; state=$(meta_get "$id" state)
 
   if [ "$alive" = 0 ]; then

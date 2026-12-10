@@ -43,6 +43,7 @@ STALE_SECS=1200
 AUTO_RESUME_MAX=2            # watcher restarts of a worker whose session ended
 PRUNE_DAYS=14                # minion prune deletes records of tasks cleaned up this many days ago
 SLACK_ENABLED=0
+SLACK_DM_KINDS=review          # task kinds that also message you in your Slack DM (review only for now); empty = off
 WEB_ENABLED=1
 WEB_PORT=8787
 WEB_SESSION=minion-web

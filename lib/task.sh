@@ -871,6 +871,15 @@ cmd_send() {  # <id|supervisor> <text...>
     sup_post "${MINION_FROM:-cli}: $text"; sup_doorbell || true; echo "sent to supervisor"; return
   fi
   task_exists "$id" || die "no task $id"
+  # A review's answer counts once, whoever gives it: it goes through minion decide.
+  if [ "$(meta_get "$id" kind)" = review ] && is_post_answer "$text"; then
+    cmd_decide "$id" "$text" --from "${MINION_FROM:-cli}"; return
+  fi
+  send_worker "$id" "$text"
+}
+
+send_worker() {  # <id> <text>: deliver to a worker as is
+  local id=$1 text=$2
   # A worker that reported done but still runs takes a new turn on this message:
   # mark it working again, in its status file too, until it reports. Written
   # before the doorbell so its next report always lands after this line.

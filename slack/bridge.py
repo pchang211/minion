@@ -8,6 +8,8 @@ translates events.
   In a DM with the bot, every owner message is handled; anywhere else (channels,
   group DMs, private channels) only messages that @mention the bot are:
   message in a thread bound to a task -> minion send <task> "<text>"   ("sup ..." goes to the supervisor)
+                                        a review's "post: ..." answer -> minion decide <task> "<text>" --from slack-dm|slack-thread
+                                        (a review's DM thread, where its decisions and results land, counts as bound)
   any other message                   -> minion send supervisor "<channel>:<thread_ts> <text>" (arrives as "slack: ...")
   Merge button                       -> minion merge <task> --pr <n> --approved "Slack Merge button pressed by <user> ..."
   Hold button                        -> minion send supervisor "..."
@@ -53,14 +55,36 @@ def minion(*args: str, source: str = "slack") -> tuple[int, str]:
     return p.returncode, out
 
 
+def read_meta(path: Path) -> dict:
+    """A task record (key=value lines; the last assignment wins, as in lib/common.sh)."""
+    return dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+
+
+def owner_dm() -> str:
+    """The owner's DM channel with the bot, as written at start (state/slack.dm)."""
+    try:
+        return (HOME / "state" / "slack.dm").read_text().strip()
+    except OSError:
+        return ""
+
+
 def bound_tasks(channel: str, thread_ts: str) -> list:
-    """(id, archived) for each task bound to this Slack thread via `minion slack thread`."""
-    found = []
+    """(id, archived) for each task bound to this Slack thread: via `minion slack thread`, or
+    a review's DM thread (slack_dm_ts in the owner's DM), where its decisions and results land."""
+    found, dm = [], owner_dm()
     for meta in (HOME / "tasks").glob("*/meta"):
-        kv = dict(line.split("=", 1) for line in meta.read_text().splitlines() if "=" in line)
-        if kv.get("slack_channel") == channel and kv.get("slack_ts") == thread_ts and kv.get("id"):
+        kv = read_meta(meta)
+        own = kv.get("slack_channel") == channel and kv.get("slack_ts") == thread_ts
+        in_dm = bool(dm) and channel == dm and kv.get("slack_dm_ts") == thread_ts
+        if (own or in_dm) and kv.get("id"):
             found.append((kv["id"], kv.get("archived") == "1"))
     return found
+
+
+def task_kind(task: str) -> str:
+    """ship, research or review ("" when unknown)."""
+    meta = HOME / "tasks" / task / "meta"
+    return read_meta(meta).get("kind", "") if meta.exists() else ""
 
 
 def task_for_thread(channel: str, thread_ts: str) -> str:
@@ -108,6 +132,21 @@ def route(event: dict, me: str, owner: str, task_for: Callable[[str, str], str])
         return task, text
     # 2. Everything else goes to the supervisor.
     return "supervisor", f"{channel}:{thread_ts or ts} {text}"
+
+
+def is_post_answer(text: str) -> bool:
+    return text.strip().lower().startswith("post:")
+
+
+def command(r: tuple, channel_type: str, kind_of: Callable[[str], str] = task_kind) -> list:
+    """The `minion` argv for a routed message. A review's "post: ..." answer goes through
+    `minion decide`, so it counts only if nobody answered first (from the DM, the shared
+    thread or the supervisor's chat); everything else is `minion send`."""
+    to, text = r
+    if to != "supervisor" and is_post_answer(text) and kind_of(to) == "review":
+        source = "slack-dm" if channel_type == "im" else "slack-thread"
+        return ["decide", to, text.strip(), "--from", source]
+    return ["send", to, text]
 
 
 DEFAULT_FLAG_EMOJI = "warning"
@@ -387,7 +426,21 @@ def main() -> int:
             return
         r = route(event, me, OWNER, task_for_thread)
         if r:
-            minion("send", *r)
+            argv = command(r, event.get("channel_type", ""))
+            rc, out = minion(*argv)
+            if argv[0] == "decide" and rc != 0:
+                # Already answered (exit 3) or no longer asking: say so where the answer was given.
+                why = out.replace("minion: ", "").strip() or "it was not recorded"
+                where = {"channel": event.get("channel", ""), "text": f"Not sent: {why}",
+                         "thread_ts": event.get("thread_ts") or event.get("ts", "")}
+                try:
+                    if event.get("channel_type") == "im":
+                        web.chat_postMessage(**where)
+                    else:   # a shared thread: only the owner sees it
+                        web.chat_postEphemeral(user=OWNER, **where)
+                except Exception as exc:
+                    log(f"chat.postMessage failed: {exc!r}")
+                return
             ack_eyes(event.get("channel", ""), event.get("ts", ""))
             return
         rr = review_request(event, me, OWNER, review, task_for_thread, root_text)

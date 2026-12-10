@@ -28,6 +28,13 @@ slack_post() {  # <channel> <thread_ts|-|''> <text> [blocks-json] -> prints ts
   slack_api chat.postMessage "$body" | jq -r .ts
 }
 
+slack_update() {  # <channel> <ts> <text> [blocks-json]: edit a message the bot posted
+  local body
+  body=$(jq -n --arg c "$1" --arg t "$2" --arg x "$3" --argjson b "${4:-null}" \
+    '{channel:$c, ts:$t, text:$x} + (if $b != null then {blocks:$b} else {blocks:[]} end)')
+  slack_api chat.update "$body" >/dev/null
+}
+
 slack_bridge_loop() {  # the Slack session's command: run the bridge, restart it when it exits non-zero
   local log; log=$(shq "$STATE_DIR/slack.log")
   printf '%s' "until ${SLACK_PYTHON:-python3} $(shq "$MINION_ROOT/slack/bridge.py"); do rc=\$?; echo \"\$(date +%Y-%m-%dT%H:%M:%S) bridge exited (\$rc); restarting in ${SLACK_RESTART_SECS:-30}s\" | tee -a $log; sleep ${SLACK_RESTART_SECS:-30}; done; exec bash -l"
@@ -52,9 +59,16 @@ cmd_slack() {
       [ "$ch" = dm ] && ch=$(slack_dm_channel)
       slack_post "$ch" - "$*"
       ;;
-    thread)  # <id> [<channel>:<thread_ts>]  bind a worker to a Slack thread
-      local id=${1:-} ref=${2:-} ch ts attach steer
-      task_exists "$id" || die "usage: minion slack thread <id> [<channel>:<thread_ts>]"
+    thread)  # <id> [<channel>:<thread_ts>] [--requester <user>]  bind a worker to a Slack thread
+      local id=${1:-} ref='' ch ts attach steer requester=''
+      shift || true
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --requester) requester=${2:-}; shift 2 || shift ;;
+          *) [ -z "$ref" ] || die "usage: minion slack thread <id> [<channel>:<thread_ts>] [--requester <user>]"; ref=$1; shift ;;
+        esac
+      done
+      task_exists "$id" || die "usage: minion slack thread <id> [<channel>:<thread_ts>] [--requester <user>]"
       attach=$(host_attach_cmd "$(meta_get "$id" host)" "minion-$id")
       if [ -n "$ref" ]; then
         ch=${ref%%:*}; ts=${ref#*:}
@@ -75,6 +89,8 @@ cmd_slack() {
       fi
       meta_set "$id" slack_channel "$ch"; meta_set "$id" slack_ts "$ts"
       echo "bound $id to $ch:$ts"
+      [ -n "$requester" ] && slack_dm_requested "$id" "$requester"
+      return 0
       ;;
     ask-merge)  # <id> [--pr <n>]
       local id=${1:-} pr ch ts blocks n
@@ -94,6 +110,161 @@ cmd_slack() {
       ;;
     *) die "usage: minion slack reply|post|thread|ask-merge ..." ;;
   esac
+}
+
+# ---- Review DMs ----
+# A task of a kind in SLACK_DM_KINDS (reviews only, for now) also messages the
+# owner's DM with the bot when it needs a decision or finishes, wherever it was
+# started (terminal, web page, a shared channel): one root message per task
+# (slack_dm_ts), later events as replies in its thread, and the root edited to
+# say where things stand. The owner answers there; the bridge routes replies in
+# that thread to the task. A task whose own thread is already in the DM gets no
+# second thread. The supervisor still relays everything in its chat, and
+# `minion decide` makes sure only the first answer counts.
+
+slack_dm_ready() { [ -s "$STATE_DIR/slack.dm" ]; }   # the bridge has opened the owner's DM
+
+slack_dm_wanted() {  # <id>
+  local kind k
+  [ "$SLACK_ENABLED" = 1 ] || return 1
+  kind=$(meta_get "$1" kind)
+  [ "$kind" = review ] || return 1                    # version 1: reviews only
+  case "$(meta_get "$1" slack_channel)" in D*) [ -n "$(meta_get "$1" slack_ts)" ] && return 1 ;; esac
+  for k in $(printf '%s' "${SLACK_DM_KINDS:-}" | tr ',' ' '); do [ "$k" = "$kind" ] && return 0; done
+  return 1
+}
+
+slack_dm_label() {  # <state>
+  case "$1" in
+    needs-decision) echo "needs your call" ;;
+    blocked) echo "is blocked" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# The DM text for one status line: what happened and the PR link; no task ids.
+slack_dm_text() {  # <id> <state> <message>
+  local pr; pr=$(meta_get "$1" review_pr) || pr=''
+  case "$3" in *https://github.com/*/pull/[0-9]*) pr='' ;; esac
+  printf '*Review %s* · %s%s' "$(slack_dm_label "$2")" "$3" "${pr:+ <$pr>}"
+}
+
+# Post <text> in the task's DM thread, or as its root when it has none yet; a
+# reply also edits the root's last line to <now>. Fails when Slack refused.
+slack_dm_post() {  # <id> <text> <now>
+  local id=$1 ch ts
+  ch=$(cat "$STATE_DIR/slack.dm"); ts=$(meta_get "$id" slack_dm_ts)
+  if [ -z "$ts" ]; then
+    ts=$(slack_post "$ch" - "$2") && [ -n "$ts" ] && [ "$ts" != null ] || return 1
+    meta_set "$id" slack_dm_ts "$ts"
+    meta_set "$id" slack_dm_root "$(printf '%s' "$2" | tr '\n' ' ')"
+    return 0
+  fi
+  slack_post "$ch" "$ts" "$2" >/dev/null || return 1
+  slack_dm_now "$id" "$3"
+}
+
+# Edit the DM root: its first text, then "Now: <text>".
+slack_dm_now() {  # <id> <text>
+  local ts
+  ts=$(meta_get "$1" slack_dm_ts); [ -n "$ts" ] && slack_dm_ready || return 0
+  slack_update "$(cat "$STATE_DIR/slack.dm")" "$ts" "$(meta_get "$1" slack_dm_root)
+Now: $2" || warn "could not update the Slack DM for $1"
+}
+
+# One status line to the DM. On failure it is kept (dm_pending) for the watcher
+# to retry. Returns 0 only when it was posted.
+slack_dm_event() {  # <id> <state> <message>
+  local id=$1 now
+  slack_dm_ready || return 1     # the bridge never ran: nothing to retry (minion doctor warns)
+  case "$2" in needs-decision) now="needs your call (see the latest reply)" ;; *) now="$(slack_dm_label "$2"): $3" ;; esac
+  meta_set "$id" dm_tries 0
+  if slack_dm_post "$id" "$(slack_dm_text "$id" "$2" "$3")" "$now"; then meta_set "$id" dm_pending ''; return 0; fi
+  meta_set "$id" dm_pending "$2|$3"
+  return 1
+}
+
+# The watcher, each round: retry a DM that failed, three times, then tell the supervisor.
+slack_dm_retry() {  # <id>
+  local id=$1 p tries
+  p=$(meta_get "$id" dm_pending); [ -n "$p" ] || return 0
+  if slack_dm_post "$id" "$(slack_dm_text "$id" "${p%%|*}" "${p#*|}")" "$(slack_dm_label "${p%%|*}")"; then
+    meta_set "$id" dm_pending ''; return 0
+  fi
+  tries=$(meta_get "$id" dm_tries); tries=$(( ${tries:-0} + 1 )); meta_set "$id" dm_tries "$tries"
+  if [ "$tries" -ge 3 ]; then
+    meta_set "$id" dm_pending ''
+    sup_post "[$id] watcher: could not send the user's Slack DM about this review's ${p%%|*} line (Slack refused it $((tries + 1)) times; see state/watch.err). Handle it here as usual."
+  fi
+}
+
+# A review someone else asked for: tell the owner at once, in the DM thread its
+# results will follow in, with a link to where it was asked.
+slack_dm_requested() {  # <id> <user>
+  local id=$1 who=$2 ch ts pr
+  who=${who#<@}; who=${who%>}; who=${who%%|*}
+  [ -n "$who" ] && [ "$who" != "${SLACK_OWNER_ID:-}" ] || return 0
+  meta_set "$id" requested_by "$who"
+  slack_dm_wanted "$id" && slack_dm_ready || return 0
+  [ -z "$(meta_get "$id" slack_dm_ts)" ] || return 0
+  ch=$(meta_get "$id" slack_channel); ts=$(meta_get "$id" slack_ts); pr=$(meta_get "$id" review_pr)
+  slack_dm_post "$id" "<@$who> asked for a review of <$pr> in <#$ch> (<https://slack.com/archives/$ch/p${ts//./}|their thread>). I'm on it; what it finds, and any call for you, will follow in this thread." "" \
+    || warn "could not DM the owner about $id"
+}
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Is <text> a review's answer (post: <numbers> | post: none)?
+is_post_answer() { case "$(lower "$1" | sed 's/^[[:space:]]*//')" in post:*) return 0 ;; esac; return 1; }
+
+# A review's answer to its needs-decision, from wherever the user gave it (a DM
+# button or reply, an @mention in the shared thread, the supervisor's chat, the
+# web page). The first answer to each question (dm_seq, counted by the watcher)
+# is recorded and sent to the worker; any later one is refused with exit 3.
+cmd_decide() {  # <id> <answer> --from <where> [--seq <n>] [--words <text>]
+  local usage="usage: minion decide <id> \"post: <numbers>|post: none\" --from <where> [--words <user's words>] [--seq <n>]"
+  local id=${1:-} answer=${2:-} from='' seq='' words='' cur prev lock i msg
+  [ $# -ge 2 ] || die "$usage"
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --from) from=${2:-}; shift 2 || die "$usage" ;;
+      --seq) seq=${2:-}; shift 2 || die "$usage" ;;
+      --words) words=${2:-}; shift 2 || die "$usage" ;;
+      *) die "$usage" ;;
+    esac
+  done
+  [ -n "$id" ] && [ -n "$answer" ] && [ -n "$from" ] || die "$usage"
+  task_exists "$id" || die "no task $id"
+  [ "$(meta_get "$id" kind)" = review ] || die "$id is not a review; steer it with: minion send $id \"<text>\""
+  answer=$(printf '%s' "$answer" | tr '\n' ' ' | sed 's/^[[:space:]]*//'); words=$(printf '%s' "$words" | tr '\n' ' ')
+  is_post_answer "$answer" || die "a review's answer is \"post: <numbers>\" (with any edits) or \"post: none\""
+  # One answer at a time: the bridge and the supervisor may answer together.
+  lock="$TASKS_DIR/$id/decide.lock"; i=0
+  until mkdir "$lock" 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -lt 50 ] || die "another answer to $id is being recorded; try again"
+    sleep 0.1
+  done
+  # shellcheck disable=SC2064   # expanded now: $lock is local, gone by the time the shell exits
+  trap "rmdir $(shq "$lock") 2>/dev/null" EXIT
+  cur=$(meta_get "$id" dm_seq); cur=${cur:-0}
+  [ -z "$seq" ] || [ "$seq" = "$cur" ] || die "that question is out of date: $id has asked a newer one since"
+  prev=$(meta_get "$id" "decided_$cur")
+  if [ -n "$prev" ]; then
+    printf 'already answered from %s at %s: %s\n' "${prev%%|*}" "$(printf '%s' "$prev" | cut -d'|' -f3)" "$(printf '%s' "$prev" | cut -d'|' -f4-)" >&2
+    exit 3
+  fi
+  [ "$(meta_get "$id" state)" = needs-decision ] || die "$id is not waiting for a decision (it is $(meta_get "$id" state))"
+  meta_set "$id" "decided_$cur" "$from|$(now)|$(date +%H:%M)|$answer"
+  msg="$answer (user via $from)"
+  [ -n "$words" ] && [ "$words" != "$answer" ] && msg="$answer (user via $from: '$words')"
+  if ! ( send_worker "$id" "$msg" ) >/dev/null; then
+    meta_set "$id" "decided_$cur" ''
+    die "could not deliver the answer to $id; nothing was recorded, so it can be given again"
+  fi
+  [ "$from" = supervisor ] || sup_post "[$id] decided from $from: $answer"
+  [ "$SLACK_ENABLED" = 1 ] && slack_dm_now "$id" "decided ($from, $(date +%H:%M)): $answer; posting…"
+  echo "decided: sent \"$answer\" to $id"
 }
 
 # The bridge's connection, from the state/slack.health file its watchdog writes every
