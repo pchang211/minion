@@ -50,6 +50,23 @@ Write `{{TASK_DIR}}/report.md`. With a review skill, write the skill's report th
 - <review url>: #1 (auto, high confidence)
 ```
 
+# Write findings.json
+
+The user may answer in Slack, where minion shows your findings with a checkbox for each one to decide, so it needs them as data. Before every `needs-decision:` or `done:` report (the first, after a `post:` answer, after a re-review), write `{{TASK_DIR}}/findings.json` with your file-writing tool, matching the report:
+
+```json
+{"pr": "{{PR_URL}}", "title": "<PR title>", "author": "<login>", "head": "<short sha>",
+ "risk": "LOW|MEDIUM|HIGH", "risk_reason": "<one sentence>",
+ "posted": [{"url": "<review url>", "findings": [1, 2]}],
+ "findings": [{"n": 3, "sev": "LOW", "conf": "high", "where": "path:40",
+               "what": "<what goes wrong, one line>", "comment": "<the exact comment text that was or would be posted>",
+               "action": "decide", "raised_by": ""}]}
+```
+
+- One entry per finding in the report, with its report number `n` (an integer). `sev` is `HIGH`, `MEDIUM`, `LOW` or `NIT`; `conf` is `high`, `medium` or `low`.
+- `action`: `decide` for a finding escalated to the user and not yet answered, `posted` once it is on the PR, `already_raised` (with `raised_by`, the login that raised it) for one skipped because someone else raised it, `skipped` for one the user chose not to post or that you left out.
+- `posted`: every review posted so far, with the numbers it carried; `[]` when nothing was posted.
+
 # Post and escalate
 
 | Confidence | Severity | What happens |

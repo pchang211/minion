@@ -152,6 +152,14 @@ def review_dm_thread():
         (bridge.HOME / "state" / "slack.dm").unlink()
 
 
+def press(action_id, value, ticked=(), user=OWNER):
+    """A block_actions payload for one button on a review card, with these checkboxes ticked."""
+    opts = [{"value": n, "text": {"type": "plain_text", "text": "#" + n}} for n in ticked]
+    return bridge.post_action({"type": "block_actions", "user": {"id": user},
+                               "actions": [{"action_id": action_id, "value": value}],
+                               "state": {"values": {"pick": {"minion_pick": {"type": "checkboxes", "selected_options": opts}}}}}, OWNER)
+
+
 REVIEW = {"CREV"}
 ROOTS = {("CREV", "500.1"): "Could someone review https://github.com/acme/api/pull/7 please?\nthanks"}
 BOUND[("CREV", "600.1")] = "w3"
@@ -244,6 +252,18 @@ CASES = {
         and bridge.command(("w2", "post: 1"), "im", KIND.get) == ["send", "w2", "post: 1"]
         and bridge.command(("supervisor", "D1:1.1 post: 1"), "im", KIND.get) == ["send", "supervisor", "D1:1.1 post: 1"],
     "review-dm-thread": review_dm_thread,
+    # A review card's buttons: one minion decide per press, for that card's question
+    "card-post-selected": lambda: press("minion_post_selected", "rv9:2", ("6", "3"))
+        == (["decide", "rv9", "post: 3,6", "--from", "slack-dm", "--seq", "2", "--words", "Post selected: #3, #6"], None),
+    "card-post-all": lambda: press("minion_post_all", "rv9:2:3,4,6,12")
+        == (["decide", "rv9", "post: 3,4,6,12", "--from", "slack-dm", "--seq", "2", "--words", "Post all: #3, #4, #6, #12"], None),
+    "card-post-none": lambda: press("minion_post_none", "rv9:1", ("3",))
+        == (["decide", "rv9", "post: none", "--from", "slack-dm", "--seq", "1", "--words", "Post none"], None),
+    "card-nothing-ticked": lambda: press("minion_post_selected", "rv9:2") == (None, "Tick at least one finding, or press Post none."),
+    "card-others-ignored": lambda: press("minion_post_all", "rv9:2:3", user="USOMEONE") is None
+        and press("minion_pick", "") is None and press("minion_merge", "w1:1") is None
+        and press("minion_post_none", "rv9:x") is None,
+
     "review-channels-parsed": lambda: bridge.parse_channels("C0123ABCD, #code-reviews  G0456EFGH,") == ["C0123ABCD", "code-reviews", "G0456EFGH"]
         and [bridge.is_channel_id(c) for c in ("C0123ABCD", "code-reviews", "G0456EFGH")] == [True, False, True],
 }

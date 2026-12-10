@@ -42,7 +42,8 @@ _review_allow() {
     "Bash(gh api --method POST $ep/comments/*/replies *)" \
     "Bash(gh pr review $url --comment *)" \
     "Bash(gh pr comment $url *)" \
-    ${AGENT_TASK_DIR:+"Edit(/$AGENT_TASK_DIR/review-*.json)"}; do
+    ${AGENT_TASK_DIR:+"Edit(/$AGENT_TASK_DIR/review-*.json)"} \
+    ${AGENT_TASK_DIR:+"Edit(/$AGENT_TASK_DIR/findings.json)"}; do
     rules="$rules${rules:+,}$(_json_str "$x")"
   done
   printf '"permissions":{"allow":[%s]}' "$rules"

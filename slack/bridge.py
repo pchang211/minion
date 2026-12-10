@@ -11,6 +11,7 @@ translates events.
                                         a review's "post: ..." answer -> minion decide <task> "<text>" --from slack-dm|slack-thread
                                         (a review's DM thread, where its decisions and results land, counts as bound)
   any other message                   -> minion send supervisor "<channel>:<thread_ts> <text>" (arrives as "slack: ...")
+  a review card's Post selected / Post all / Post none -> minion decide <task> "post: 3,6|post: none" --from slack-dm --seq <n>
   Merge button                       -> minion merge <task> --pr <n> --approved "Slack Merge button pressed by <user> ..."
   Hold button                        -> minion send supervisor "..."
   owner reacts :<SLACK_FLAG_EMOJI>: (default :warning:) to a bot message -> minion send supervisor "flagged: <task|task (closed)|->: <channel>:<ts> ..." (once per message)
@@ -147,6 +148,66 @@ def command(r: tuple, channel_type: str, kind_of: Callable[[str], str] = task_ki
         source = "slack-dm" if channel_type == "im" else "slack-thread"
         return ["decide", to, text.strip(), "--from", source]
     return ["send", to, text]
+
+
+POST_BUTTONS = {"minion_post_selected", "minion_post_all", "minion_post_none"}
+
+
+def picked(payload: dict) -> list:
+    """The finding numbers ticked on a review card (its minion_pick checkboxes), in order."""
+    nums = set()
+    for block in ((payload.get("state") or {}).get("values") or {}).values():
+        for action_id, value in block.items():
+            if action_id == "minion_pick":
+                nums.update(o.get("value", "") for o in value.get("selected_options") or [])
+    return sorted((n for n in nums if n.isdigit()), key=int)
+
+
+def post_action(payload: dict, owner: str) -> Optional[tuple]:
+    """A press of a review card's post button: (argv for `minion decide`, None), or (None, a note
+    for the owner) when nothing can be sent, or None when this is not such a press (or not the owner's).
+
+    The button value is "<task>:<seq>" ("<task>:<seq>:<numbers>" for Post all), so a press on an
+    older card than the review's latest question is refused by `minion decide --seq` as out of date.
+    """
+    if (payload.get("user") or {}).get("id") != owner:
+        return None
+    for a in payload.get("actions") or []:
+        aid = a.get("action_id")
+        if aid not in POST_BUTTONS:
+            continue
+        task, _, rest = (a.get("value") or "").partition(":")
+        seq, _, everything = rest.partition(":")
+        if not task or not seq.isdigit():
+            return None
+        if aid == "minion_post_none":
+            answer, words = "post: none", "Post none"
+        elif aid == "minion_post_all":
+            nums = [n for n in everything.split(",") if n.isdigit()]
+            if not nums:
+                return None, "Nothing to post."
+            answer, words = "post: " + ",".join(nums), "Post all: " + ", ".join("#" + n for n in nums)
+        else:
+            nums = picked(payload)
+            if not nums:
+                return None, "Tick at least one finding, or press Post none."
+            answer, words = "post: " + ",".join(nums), "Post selected: " + ", ".join("#" + n for n in nums)
+        return ["decide", task, answer, "--from", "slack-dm", "--seq", seq, "--words", words], None
+    return None
+
+
+def respond(response_url: str, text: str) -> None:
+    """A note only the owner sees, under the message they pressed (the action's response_url)."""
+    if not response_url.startswith("https://hooks.slack.com/"):
+        return
+    import json
+    import urllib.request
+    body = json.dumps({"response_type": "ephemeral", "replace_original": False, "text": text}).encode()
+    req = urllib.request.Request(response_url, data=body, headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=10).close()
+    except Exception as exc:
+        log(f"response_url failed: {exc!r}")
 
 
 DEFAULT_FLAG_EMOJI = "warning"
@@ -451,6 +512,17 @@ def main() -> int:
     def on_action(payload: dict) -> None:
         user = payload.get("user", {}).get("id")
         if user != OWNER:
+            return
+        post = post_action(payload, OWNER)
+        if post:
+            argv, note = post
+            if argv:
+                # On success minion decide edits the card itself (buttons gone, the answer shown).
+                rc, out = minion(*argv)
+                if rc != 0:
+                    note = "Not sent: " + (out.replace("minion: ", "").strip() or "it was not recorded")
+            if note:
+                respond(payload.get("response_url", ""), note)
             return
         channel = payload.get("channel", {}).get("id", "")
         msg_ts = payload.get("message", {}).get("ts", "")

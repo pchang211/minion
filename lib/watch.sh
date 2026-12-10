@@ -71,6 +71,7 @@ forward_event() {  # <id> <state> <message>
   # Once minion has posted a task's final "finished" message, the worker's own
   # "done" line after it says nothing new, so it goes to the supervisor only.
   [ "$st" = done ] && [ "$(meta_get "$id" slack_final)" = 1 ] && return 0
+  slack_dm_inline "$id" "$st" "$msg" && return 0
   slack_mirror "$id" "$(slack_status_text "$id" "$st" "$msg")"
 }
 
