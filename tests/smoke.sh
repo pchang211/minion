@@ -1101,7 +1101,7 @@ check "a quiet review's needs-decision starts one DM thread for it, and nothing 
 check "... the supervisor's line says it went to the DM as well" 'grep -rqF "[rd1] $RDQ [quiet: not posted to the shared Slack thread CREV:8.1; sent to the user'"'"'s Slack DM]" "$MINION_HOME/supervisor/inbox"'
 check "... and each question a review asks is numbered" '[ "$(RDM rd1 dm_seq)" = 1 ]'
 DMLIB "handle_status_line rd1 '2 done: posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)'"
-check "its later lines are replies in that thread, and the root says where things stand" '[ "$(sed -n 2p "$T/dm.slack")" = "post|DOWN|50.1|*Review done* · posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)" ] && sed -n 3p "$T/dm.slack" | grep -qF "update|DOWN|50.1|*Review needs your call* · review of https://github.com/example/demo/pull/5: risk MEDIUM;" && sed -n 3p "$T/dm.slack" | grep -qF "~Now: done: posted 1 more comment(s)"'
+check "its later lines are replies in that thread, and the root says where things stand" '[ "$(sed -n 3p "$T/dm.slack")" = "post|DOWN|50.1|*Review done* · posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)" ] && sed -n 2p "$T/dm.slack" | grep -qF "update|DOWN|50.1|*Review needs your call* · review of https://github.com/example/demo/pull/5: risk MEDIUM;" && sed -n 2p "$T/dm.slack" | grep -qF "~Now: done: posted 1 more comment(s)"'
 RDMETA rd2
 : > "$T/dm.slack"; DMLIB "handle_status_line rd2 '3 done: risk LOW; no concerns found'"
 check "a review started from the terminal (no thread) DMs its result too, with the PR link" '[ "$(cat "$T/dm.slack")" = "post|DOWN|-|*Review done* · risk LOW; no concerns found <https://github.com/example/demo/pull/5>" ] && grep -rqF "[rd2] done: risk LOW; no concerns found [sent to the user'"'"'s Slack DM]" "$MINION_HOME/supervisor/inbox"'
@@ -1154,6 +1154,41 @@ MINION_FROM=web "$M" send rda "post: none" > "$T/rd.out" 2>&1; rc=$?
 check "... while the new question takes a new answer, from the web page too" '[ $rc = 0 ] && grep -rqx "post: none (user via web)" "$T/rdtask/rda/inbox/" && [ "$(ls "$T/rdtask/rda/inbox/" | grep -c msg)" = 3 ]'
 check "minion decide refuses other kinds, tasks not asking, and answers that are not post:" '! "$M" decide rd5 "post: 1" --from cli 2>/dev/null && ! "$M" decide rd2 "post: 1" --from cli 2>/dev/null && ! "$M" decide rda "yes" --from cli 2>/dev/null && ! "$M" decide rda "post: 1" 2>/dev/null'
 check "the supervisor contract relays reviews in chat even when the DM went out, and answers with minion decide" 'A=$MINION_HOME/supervisor/AGENTS.md; grep -q "^## Review DMs" "$A" && grep -q "even when the DM went out" "$A" && grep -q "minion decide <id> \"post: 2,5\" --from supervisor" "$A" && grep -q "decided from <where>" "$A" && ! grep -q "minion send <id> \"post:" "$A" && grep -q -- "--requester <@user>" "$A"'
+# Review cards: built from the worker's findings.json, with checkboxes and Post buttons
+FINDINGS() {  # <id> <number of findings to decide>: a findings.json like a worker writes
+  jq -n --argjson k "$2" '{pr: "https://github.com/example/demo/pull/5", title: "Retry <jobs> & more", author: "dev1", head: "abc1234",
+    risk: "MEDIUM", risk_reason: "Touches the job runner.", posted: [{url: "https://github.com/example/demo/pull/5#pullrequestreview-1", findings: [1]}],
+    findings: ([{n: 1, sev: "HIGH", conf: "high", where: "a.py:1", what: "x", comment: "c", action: "posted"},
+                {n: 2, sev: "HIGH", conf: "high", where: "db/m.py:12", what: "drops the index", comment: "", action: "already_raised", raised_by: "dev2"},
+                {n: 4, sev: "NIT", conf: "low", where: "b.py:2", what: "naming", comment: "", action: "already_raised", raised_by: "dev3"}]
+               + [range($k) | {n: (. * 3 + 3), sev: "LOW", conf: "high", where: "api/u.py:\(. + 40)", what: "retries <forever>", comment: "Cap it.", action: "decide"}])}' > "$T/rdtask/$1/findings.json"
+}
+# A stand-in Slack that records blocks: posts print a ts; "post|ch|thread|text|blocks", "update|ch|ts|blocks".
+CARDLIB() { DM="$T/card.slack" LIB eval "SLACK_ENABLED=1; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" \"\${4:-}\" >> \"\$DM\"; echo 60.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\${4:-}\" >> \"\$DM\"; }; $1"; }
+CARD() { sed -n "${1}p" "$T/card.slack" | cut -d'|' -f5-; }   # the blocks of line <n>
+RDMETA rdc; FINDINGS rdc 2
+: > "$T/card.slack"; CARDLIB "handle_status_line rdc '11 $RDQ'"
+check "a review's decision reaches the DM as a card: title, PR link, who asked or where, risk, what was posted" 'CARD 1 | jq -e ".[0].text.text == \"Review: Retry <jobs> & more\" and (.[1].elements[0].text | startswith(\"<https://github.com/example/demo/pull/5|example/demo#5> · by dev1 · started from the terminal or the web page\")) and (.[2].text.text | contains(\"*Risk: MEDIUM* — Touches the job runner.\") and contains(\"Posted 1 comment(s): <https://github.com/example/demo/pull/5#pullrequestreview-1|review>\"))" >/dev/null'
+check "... one section per finding to decide, with severity, confidence, place, what goes wrong (escaped) and the draft" 'CARD 1 | jq -e "[.[] | select(.type == \"section\" and (.text.text | startswith(\"*#\")))] | length == 2 and (.[0].text.text == \"*#3 LOW* · high confidence · \`api/u.py:40\`\nretries &lt;forever&gt;\n> Draft: Cap it.\")" >/dev/null'
+check "... checkboxes for them, and Post selected / Post all / Post none for this question" 'CARD 1 | jq -e "([.[] | select(.block_id == \"pick\") | .elements[0].options[].value] == [\"3\", \"6\"]) and ([.[] | select(.block_id == \"answer\") | .elements[] | [.action_id, .value]] == [[\"minion_post_selected\", \"rdc:1\"], [\"minion_post_all\", \"rdc:1:3,6\"], [\"minion_post_none\", \"rdc:1\"]])" >/dev/null'
+check "... and the findings others already raised: serious ones named, minor ones counted" 'CARD 1 | jq -e "any(.[]; .type == \"context\" and .elements[0].text == \"Already raised by others: #2 HIGH \`db/m.py:12\`: drops the index (raised by dev2) · +1 minor\")" >/dev/null && [ "$(RDM rdc dm_card_ts)" = 60.1 ] && [ -s "$MINION_HOME/tasks/rdc/dm_card.json" ]'
+: > "$T/card.slack"; CARDLIB 'slack_dm_now rdc "decided (slack-dm, 10:00): post: 3; posting…"'
+check "a decision edits the card: buttons and checkboxes gone, the answer shown" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "update|DOWN|60.1" ] && cut -d"|" -f4- "$T/card.slack" | jq -e "(map(.type) | index(\"actions\")) == null and .[-1].elements[0].text == \"Now: decided (slack-dm, 10:00): post: 3; posting…\" and any(.[]; .block_id == \"footer\")" >/dev/null'
+RDMETA rdd; FINDINGS rdd 12
+: > "$T/card.slack"; CARDLIB "handle_status_line rdd '12 $RDQ'"
+check "more than 10 findings to decide: 10 checkboxes, the rest by reply, Post all takes every one" 'CARD 1 | jq -e "([.[] | select(.block_id == \"pick\") | .elements[0].options | length] == [10]) and any(.[]; .type == \"context\" and .elements[0].text == \"+2 more: reply with their numbers\") and ([.[] | select(.block_id == \"answer\") | .elements[1].value] == [\"rdd:1:3,6,9,12,15,18,21,24,27,30,33,36\"]) and length <= 50" >/dev/null'
+RDMETA rde; echo '{"risk": "LOW", "findings": [{"n": "1", "sev": "LOW", "action": "decide"}]}' > "$T/rdtask/rde/findings.json"
+: > "$T/card.slack"; CARDLIB "handle_status_line rde '13 $RDQ'"
+check "an invalid findings.json falls back to the plain line" '[ "$(cat "$T/card.slack")" = "post|DOWN|-|*Review needs your call* · ${RDQ#needs-decision: }|" ] && grep -q "findings.json of rde is not valid" "$MINION_HOME/state/minion.log"'
+RDMETA rdf; FINDINGS rdf 1
+: > "$T/card.slack"; CARDLIB 'slack_post() { [ -n "${4:-}" ] && return 1; printf "post|%s|%s|%s|\n" "$1" "$2" "$3" >> "$DM"; echo 61.1; }; handle_status_line rdf "14 done: risk LOW; posted 1 comment(s)"'
+check "a card Slack refuses is posted again as plain text" '[ "$(cat "$T/card.slack")" = "post|DOWN|-|*Review done* · risk LOW; posted 1 comment(s) <https://github.com/example/demo/pull/5>|" ] && [ "$(RDM rdf slack_dm_ts)" = 61.1 ] && [ -z "$(RDM rdf dm_card_ts)" ]'
+RDMETA rdg 'slack_channel=D3
+slack_ts=8.1
+'; FINDINGS rdg 1
+: > "$T/card.slack"; CARDLIB "handle_status_line rdg '15 $RDQ'"
+check "a review whose thread is the DM gets its card there, in place of the plain line" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "post|D3|8.1" ] && CARD 1 | jq -e "any(.[]; .block_id == \"answer\")" >/dev/null && [ -z "$(RDM rdg slack_dm_ts)" ] && [ "$(RDM rdg dm_card_ts)" = 60.1 ]'
+check "the review brief has the worker write findings.json before each decision or result" 'B=$ROOT/templates/dod-review.md; grep -q "^# Write findings.json" "$B" && grep -q "Before every .needs-decision:. or .done:. report" "$B" && grep -q "\"action\": \"decide\"" "$B"'
 rm -f "$MINION_HOME/state/slack.dm"
 
 # A merge reaches Slack as one post from minion, whatever merged it: which PR, what the
@@ -1209,6 +1244,8 @@ check "... in the user's DM it gets the usual start message" 'sed -n 4p "$T/thre
 check "the Slack bridge takes a review's post: answer in the user's DM thread straight to the worker" 'BR review-dm-answer'
 check "... and a quiet review's shared thread obeys only the owner's @mention" 'BR review-quiet-thread'
 check "the Slack bridge sends a review's post: answer through minion decide, from the DM or the shared thread" 'BR review-post-decides review-dm-thread'
+check "a review card's Post selected / Post all / Post none buttons answer through minion decide for that card's question" 'BR card-post-selected card-post-all card-post-none'
+check "... nothing ticked sends nothing; others' presses, checkboxes and other buttons are not answers" 'BR card-nothing-ticked card-others-ignored'
 
 # Workers' instructions are standing instructions on every launch and turn (they hold after compaction)
 printf 'Rule one.\nSay "hi" & stop.\n' > "$T/brief.md"
@@ -1234,8 +1271,8 @@ PPOUT="$T/pp.out" LIB eval '
   agent_trust() { :; }; host_write() { if [ "${2##*/}" = runner.env ]; then cat >> "$PPOUT.hl"; else cat >/dev/null; fi; }
   host_run() { cat >/dev/null; printf "%s\n" "$5" > "$PPOUT.$2"; }
   for k in ship research review hl; do start_worker_session pp$k fresh; done'
-check "a Claude review worker starts with allow rules for posting a COMMENT review and replies on its PR only" 'S=$(SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")"); printf "%s" "$S" | python3 -c "import json,sys; d=json.load(sys.stdin); a=d[\"permissions\"][\"allow\"]; assert d[\"editorMode\"]==\"normal\"; assert \"Bash(gh api repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api -X POST repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api repos/owner/repo/pulls/123/comments/*/replies *)\" in a; assert \"Bash(gh pr review https://github.com/owner/repo/pull/123 --comment *)\" in a; assert \"Bash(gh pr comment https://github.com/owner/repo/pull/123 *)\" in a; assert \"Edit(/$T/pptaskreview/review-*.json)\" in a; assert all(\"pulls/123\" in r or \"pull/123\" in r or r.startswith(\"Edit(\") for r in a)"'
-check "... nothing broader: no blanket gh rule, no approve or request-changes" 'SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")" | python3 -c "import json,sys; a=json.load(sys.stdin)[\"permissions\"][\"allow\"]; assert len(a)==9; assert not any(r in (\"Bash(gh *)\", \"Bash(gh api *)\", \"Bash(gh pr *)\") or \"approve\" in r or \"request\" in r for r in a)"'
+check "a Claude review worker starts with allow rules for posting a COMMENT review and replies on its PR only" 'S=$(SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")"); printf "%s" "$S" | python3 -c "import json,sys; d=json.load(sys.stdin); a=d[\"permissions\"][\"allow\"]; assert d[\"editorMode\"]==\"normal\"; assert \"Bash(gh api repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api -X POST repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api repos/owner/repo/pulls/123/comments/*/replies *)\" in a; assert \"Bash(gh pr review https://github.com/owner/repo/pull/123 --comment *)\" in a; assert \"Bash(gh pr comment https://github.com/owner/repo/pull/123 *)\" in a; assert \"Edit(/$T/pptaskreview/review-*.json)\" in a; assert \"Edit(/$T/pptaskreview/findings.json)\" in a; assert all(\"pulls/123\" in r or \"pull/123\" in r or r.startswith(\"Edit(\") for r in a)"'
+check "... nothing broader: no blanket gh rule, no approve or request-changes" 'SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")" | python3 -c "import json,sys; a=json.load(sys.stdin)[\"permissions\"][\"allow\"]; assert len(a)==10; assert not any(r in (\"Bash(gh *)\", \"Bash(gh api *)\", \"Bash(gh pr *)\") or \"approve\" in r or \"request\" in r for r in a)"'
 check "... headless review turns (and take-over) carry them too" '(. "$T/pp.out.hl"; for c in "$HL_FIRST" "$HL_NEXT" "$HL_TAKE"; do SETTINGS "$c" | grep -q "pulls/123/reviews" || exit 1; done)'
 check "ship and research workers get no allow rules" '[ -s "$T/pp.out.minion-ppresearch" ] && ! grep -q permissions "$T/pp.out.minion-ppship" && ! grep -q permissions "$T/pp.out.minion-ppresearch" && grep -q editorMode "$T/pp.out.minion-ppship"'
 check "with AGENT_VIM=1 a review worker still gets its allow rules" 'LIB eval "AGENT_VIM=1 AGENT_REVIEW_PR=https://github.com/owner/repo/pull/123 agent_launch_cmd claude U x go" > "$T/pp.vim"; SETTINGS "$(cat "$T/pp.vim")" | grep -q "pulls/123/reviews" && ! grep -q editorMode "$T/pp.vim"'

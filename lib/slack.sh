@@ -149,27 +149,102 @@ slack_dm_text() {  # <id> <state> <message>
   printf '*Review %s* · %s%s' "$(slack_dm_label "$2")" "$3" "${pr:+ <$pr>}"
 }
 
-# Post <text> in the task's DM thread, or as its root when it has none yet; a
-# reply also edits the root's last line to <now>. Fails when Slack refused.
-slack_dm_post() {  # <id> <text> <now>
-  local id=$1 ch ts
-  ch=$(cat "$STATE_DIR/slack.dm"); ts=$(meta_get "$id" slack_dm_ts)
-  if [ -z "$ts" ]; then
-    ts=$(slack_post "$ch" - "$2") && [ -n "$ts" ] && [ "$ts" != null ] || return 1
-    meta_set "$id" slack_dm_ts "$ts"
-    meta_set "$id" slack_dm_root "$(printf '%s' "$2" | tr '\n' ' ')"
-    return 0
-  fi
-  slack_post "$ch" "$ts" "$2" >/dev/null || return 1
-  slack_dm_now "$id" "$3"
+# The task's findings.json (written by the worker next to report.md), if it is valid.
+slack_dm_findings() {  # <id>
+  local raw
+  raw=$(host_run "$(meta_get "$1" host)" "$(meta_get "$1" task_dir)" <<'EOF' 2>/dev/null
+cat "$1/findings.json" 2>/dev/null
+exit 0
+EOF
+) || return 1
+  [ -n "$raw" ] || return 1
+  printf '%s' "$raw" | jq -ce '
+    def one_of($xs): . as $v | any($xs[]; . == $v);
+    select(type == "object" and (.risk | type) == "string" and (.findings | type) == "array"
+      and ((.posted // []) | type) == "array"
+      and all(.findings[]; type == "object" and (.n | type) == "number" and .n == (.n | floor)
+        and (.sev | one_of(["HIGH", "MEDIUM", "LOW", "NIT"]))
+        and (.action | one_of(["decide", "posted", "already_raised", "skipped"]))))' 2>/dev/null \
+    || { log "findings.json of $1 is not valid; its Slack message is plain text"; return 1; }
 }
 
-# Edit the DM root: its first text, then "Now: <text>".
+# The card (Block Kit blocks) for a review's needs-decision or done, from its
+# findings.json (lib/review-card.jq); prints nothing when there is none.
+slack_dm_card() {  # <id> <state>
+  local f req ch origin
+  case "$2" in needs-decision|done) ;; *) return 0 ;; esac
+  f=$(slack_dm_findings "$1") || return 0
+  req=$(meta_get "$1" requested_by); ch=$(meta_get "$1" slack_channel)
+  if [ -n "$req" ]; then origin="requested by <@$req>${ch:+ in <#$ch>}"
+  else
+    case "$ch" in
+      '') origin="started from the terminal or the web page" ;;
+      D*) origin="started from your DM" ;;
+      *) origin="started from <#$ch>" ;;
+    esac
+  fi
+  printf '%s' "$f" | jq -c --arg id "$1" --arg st "$2" --arg seq "$(meta_get "$1" dm_seq)" \
+    --arg pr "$(meta_get "$1" review_pr)" --arg origin "$origin" -f "$MINION_ROOT/lib/review-card.jq" 2>/dev/null \
+    || log "could not render the Slack card for $1; its message is plain text"
+}
+
+# Post a DM message (a card when <blocks> is given, falling back to plain text
+# when Slack refuses the blocks) and print its ts. A card posted is recorded
+# (dm_card_ch, dm_card_ts, dm_card.json), so a decision can edit it.
+slack_dm_send() {  # <id> <channel> <thread_ts|-> <text> [blocks]
+  local id=$1 ts
+  if [ -n "${5:-}" ]; then
+    if ts=$(slack_post "$2" "$3" "$4" "$5") && [ -n "$ts" ] && [ "$ts" != null ]; then
+      printf '%s\n' "$5" > "$TASKS_DIR/$id/dm_card.json"
+      meta_set "$id" dm_card_ch "$2"; meta_set "$id" dm_card_ts "$ts"
+      echo "$ts"; return 0
+    fi
+    log "slack refused the card for $id; posting it as plain text"
+  fi
+  ts=$(slack_post "$2" "$3" "$4") && [ -n "$ts" ] && [ "$ts" != null ] || return 1
+  echo "$ts"
+}
+
+# Post <text> (or its card) in the task's DM thread, or as its root when it has
+# none yet. A reply first marks the earlier message with where things stand now.
+slack_dm_post() {  # <id> <text> <now> [blocks]
+  local id=$1 ch ts new
+  ch=$(cat "$STATE_DIR/slack.dm"); ts=$(meta_get "$id" slack_dm_ts)
+  [ -z "$ts" ] || slack_dm_now "$id" "$3"
+  new=$(slack_dm_send "$id" "$ch" "${ts:--}" "$2" "${4:-}") || return 1
+  if [ -z "$ts" ]; then
+    meta_set "$id" slack_dm_ts "$new"
+    meta_set "$id" slack_dm_root "$(printf '%s' "$2" | tr '\n' ' ')"
+  fi
+}
+
+# Say where things stand now on the task's latest card (its checkboxes and
+# buttons removed, "Now: <text>" added), or else on its plain DM root.
 slack_dm_now() {  # <id> <text>
-  local ts
+  local f="$TASKS_DIR/$1/dm_card.json" ts blocks
+  [ -n "$2" ] || return 0
+  ts=$(meta_get "$1" dm_card_ts)
+  if [ -s "$f" ] && [ -n "$ts" ]; then
+    blocks=$(jq -c --arg now "Now: $2" '[.[] | select(.type != "actions" and .block_id != "hint")]
+      + [{type: "context", block_id: "now", elements: [{type: "mrkdwn", text: ($now | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;"))}]}]' "$f") \
+      && slack_update "$(meta_get "$1" dm_card_ch)" "$ts" "Review: now $2" "$blocks" \
+      || warn "could not update the Slack card for $1"
+    return 0
+  fi
   ts=$(meta_get "$1" slack_dm_ts); [ -n "$ts" ] && slack_dm_ready || return 0
   slack_update "$(cat "$STATE_DIR/slack.dm")" "$ts" "$(meta_get "$1" slack_dm_root)
 Now: $2" || warn "could not update the Slack DM for $1"
+}
+
+# A review whose own thread is the user's DM: its decision and result go there
+# as cards (in place of the plain mirror). Fails when there is no card to post.
+slack_dm_inline() {  # <id> <state> <message>
+  local id=$1 blocks
+  [ "$SLACK_ENABLED" = 1 ] && [ "$(meta_get "$id" kind)" = review ] || return 1
+  case "$(meta_get "$id" slack_channel)" in D*) ;; *) return 1 ;; esac
+  blocks=$(slack_dm_card "$id" "$2"); [ -n "$blocks" ] || return 1
+  slack_dm_now "$id" "$(slack_dm_label "$2")"
+  slack_dm_send "$id" "$(meta_get "$id" slack_channel)" "$(meta_get "$id" slack_ts)" "$(slack_status_text "$id" "$2" "$3")" "$blocks" >/dev/null
 }
 
 # One status line to the DM. On failure it is kept (dm_pending) for the watcher
@@ -179,7 +254,7 @@ slack_dm_event() {  # <id> <state> <message>
   slack_dm_ready || return 1     # the bridge never ran: nothing to retry (minion doctor warns)
   case "$2" in needs-decision) now="needs your call (see the latest reply)" ;; *) now="$(slack_dm_label "$2"): $3" ;; esac
   meta_set "$id" dm_tries 0
-  if slack_dm_post "$id" "$(slack_dm_text "$id" "$2" "$3")" "$now"; then meta_set "$id" dm_pending ''; return 0; fi
+  if slack_dm_post "$id" "$(slack_dm_text "$id" "$2" "$3")" "$now" "$(slack_dm_card "$id" "$2")"; then meta_set "$id" dm_pending ''; return 0; fi
   meta_set "$id" dm_pending "$2|$3"
   return 1
 }
@@ -188,7 +263,7 @@ slack_dm_event() {  # <id> <state> <message>
 slack_dm_retry() {  # <id>
   local id=$1 p tries
   p=$(meta_get "$id" dm_pending); [ -n "$p" ] || return 0
-  if slack_dm_post "$id" "$(slack_dm_text "$id" "${p%%|*}" "${p#*|}")" "$(slack_dm_label "${p%%|*}")"; then
+  if slack_dm_post "$id" "$(slack_dm_text "$id" "${p%%|*}" "${p#*|}")" "$(slack_dm_label "${p%%|*}")" "$(slack_dm_card "$id" "${p%%|*}")"; then
     meta_set "$id" dm_pending ''; return 0
   fi
   tries=$(meta_get "$id" dm_tries); tries=$(( ${tries:-0} + 1 )); meta_set "$id" dm_tries "$tries"
@@ -203,7 +278,8 @@ slack_dm_retry() {  # <id>
 slack_dm_requested() {  # <id> <user>
   local id=$1 who=$2 ch ts pr
   who=${who#<@}; who=${who%>}; who=${who%%|*}
-  [ -n "$who" ] && [ "$who" != "${SLACK_OWNER_ID:-}" ] || return 0
+  case "$who" in ''|*[!A-Z0-9]*) warn "not a Slack user id: $2"; return 0 ;; esac
+  [ "$who" != "${SLACK_OWNER_ID:-}" ] || return 0
   meta_set "$id" requested_by "$who"
   slack_dm_wanted "$id" && slack_dm_ready || return 0
   [ -z "$(meta_get "$id" slack_dm_ts)" ] || return 0
