@@ -13,7 +13,8 @@ host_transport() {  # <host> -> "local" | "coder:<ws>"
   case "$1" in coder:?*) echo "$1" ;; *) die "host transport must be coder:<workspace>, got '$1'" ;; esac
 }
 
-# Run a bash script (stdin) on a host. Extra args become $1.. in the script.
+# Run a bash script (stdin) on a host. Extra args become $1.. in the script; for
+# coder they are quoted with rq, since the remote login shell may be zsh.
 host_run() {  # <host> [args...] < script
   local host=$1 tr; shift
   tr=$(host_transport "$host")
@@ -21,7 +22,7 @@ host_run() {  # <host> [args...] < script
     local) bash -s -- "$@" ;;
     coder:*)
       local args='' a
-      for a in "$@"; do args="$args $(shq "$a")"; done
+      for a in "$@"; do args="$args $(rq "$a")"; done
       coder ssh "${tr#coder:}" -- "bash -s --$args"
       ;;
   esac
@@ -48,7 +49,7 @@ host_write() {  # <host> <path> < content
   tr=$(host_transport "$host")
   case "$tr" in
     local) mkdir -p "$(dirname "$path")" && cat > "$path" ;;
-    coder:*) coder ssh "${tr#coder:}" -- "mkdir -p $(shq "$(dirname "$path")") && cat > $(shq "$path")" ;;
+    coder:*) coder ssh "${tr#coder:}" -- "mkdir -p $(rq "$(dirname "$path")") && cat > $(rq "$path")" ;;
   esac
 }
 
@@ -80,7 +81,7 @@ host_shell_cmd() {  # <host> <dir> <id>
   inner="cd $(shq "$2") && MINION_EDIT=$(shq "$3") exec \"\${SHELL:-bash}\" -l"
   case "$tr" in
     local) printf '%s\n' "$inner" ;;
-    coder:*) printf 'coder ssh -t %s -- %s\n' "$(shq "${tr#coder:}")" "$(shq "bash -c $(shq "$inner")")" ;;
+    coder:*) printf 'coder ssh -t %s -- %s\n' "$(shq "${tr#coder:}")" "$(shq "bash -c $(rq "$inner")")" ;;
   esac
 }
 
