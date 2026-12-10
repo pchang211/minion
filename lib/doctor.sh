@@ -69,6 +69,9 @@ doctor_control() {
       if ${SLACK_PYTHON:-python3} -c 'import slack_sdk' >/dev/null 2>&1; then printf 'ok\tthe Slack bridge can run (%s has slack_sdk)\n' "${SLACK_PYTHON:-python3}"
       else printf 'fail\tSlack is enabled but %s cannot import slack_sdk (pip install slack_sdk, or set SLACK_PYTHON)\n' "${SLACK_PYTHON:-python3}"; fi
       slack_bridge_health
+      if [ -n "${SLACK_DM_KINDS:-}" ] && [ ! -s "$STATE_DIR/slack.dm" ]; then
+        printf 'warn\tyour Slack DM with the bot is not known yet, so reviews cannot message you there (the bridge opens it when it starts: minion up)\n'
+      fi
     fi
     if m=$(home_moved_to); then printf 'warn\tthis home moved to %s on %s: minion up refuses to start it here (minion home claim)\n' "${m%%|*}" "${m#*|}"; fi
     agent_valid "$SUPERVISOR_AGENT" || printf 'fail\tSUPERVISOR_AGENT=%s is not claude, codex or script:<path>\n' "$SUPERVISOR_AGENT"

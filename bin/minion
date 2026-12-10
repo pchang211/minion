@@ -93,6 +93,9 @@ Supervisor commands
                                       ~/Downloads/<id>-report.md|.html), and prints where; --force
                                       overwrites an existing file
   minion merge <id> [--pr <n>] --approved "<user's words>"   one PR per approval
+  minion decide <id> "post: <numbers>|post: none" --from <where> [--words <user's words>] [--seq <n>]
+                                      answer a review's needs-decision; only the first answer counts
+                                      (exit 3 when it was already answered)
   minion done <id> [--discard]        clean up a finished task
   minion reopen <id>                  bring back a task closed with done: recreate its worktree (from its
                                       branch, here or on the remote, else from the base) and resume the
@@ -135,6 +138,7 @@ SLACK_ENABLED=0              # 1 to start slack/bridge.py with `minion up`
 SLACK_OWNER_ID=              # your Slack member id (U...)
 SLACK_FLAG_EMOJI=warning     # your reaction on a bot message that flags it to the supervisor as unhelpful (name, no colons)
 SLACK_REVIEW_CHANNELS=       # channel ids (or #names) where anyone may @mention the bot to request a PR review; empty = off
+SLACK_DM_KINDS=review        # task kinds that also message you in your Slack DM: decisions and results, answerable there (review only for now); empty = off
 SLACK_PYTHON=python3         # interpreter with slack_sdk installed
 WEB_ENABLED=1                # 1 to start the local web page with `minion up`
 WEB_PORT=8787                # served on 127.0.0.1 only
@@ -343,6 +347,7 @@ case "$sub" in
   edit) cmd_edit "$@" ;;
   report) cmd_report "$@" ;;
   merge) cmd_merge "$@" ;;
+  decide) cmd_decide "$@" ;;
   done) cmd_done "$@" ;;
   reopen) cmd_reopen "$@" ;;
   prune) cmd_prune "$@" ;;
