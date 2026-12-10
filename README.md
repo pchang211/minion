@@ -226,18 +226,25 @@ The workspace you came from becomes a Coder host again, and the workers running 
 ## Tests
 
 ```bash
-tests/smoke.sh                              # about 4 minutes; ends with "all passed"
-SMOKE_TIMING=1 tests/smoke.sh               # each check's time, the slowest, awake vs. clock time
-SMOKE_ONLY='reopen' tests/smoke.sh          # show only matching checks; stop after the last
+tests/run.sh                           # all scenarios in parallel
+tests/run.sh --list                    # available scenarios
+tests/run.sh review                    # one scenario on its own
+tests/run.sh --filter '^(ship|web)$'   # match scenario names with an extended regex
+SMOKE_TIMING=1 tests/run.sh            # per-check timings and total awake/clock time
 ```
 
-A step stuck for `SMOKE_STEP_SECS` (default 120) is killed and counted as a failure named after the last check, so the suite never hangs. On macOS it holds off idle sleep while it runs; a closed lid on battery still sleeps, which stretches the clock time but not the work.
+Each scenario uses fake agents, a disposable minion home and a private tmux server.
+Use `KEEP=1` to keep its temporary files. A step that exceeds `SMOKE_STEP_SECS`
+(default 120 seconds) fails under the last check's name and the watchdog kills
+its child commands. On macOS the runner holds off idle sleep with `caffeinate`.
+A closed lid on battery can still suspend the run.
 
-Runs the full loop with fake agents in a throwaway home and a private tmux server (530 checks): `install.sh` (linking, first-time init, re-runs), spawn, worker question reaching the supervisor, steering, acknowledgement, peek/attach, tasks whose ids are prefixes of each other staying apart, merge and cleanup guards, research reports, report pages and saving them, markdown downloads for research and review tasks, model defaults, task summaries, the worker cap, automatic and manual resume, the web page's sign-in, task list (with where each worker runs and its agent, logo and model), steering, and sandboxed report pages and their downloads, the terminal UI (its helpers, a run in a tmux pane, sending a message from it and closing a worker), closing a worker from the web page, headless turns, take-over (and showing it, with the messages waiting, in status, the TUI and the web page) and edit mode, `minion prune` (and keeping finished research tasks open, shown as report ready), adding and removing hosts and projects, existing checkouts, `minion doctor`, review tasks (spawn checks, the PR-head worktree, review skills, the permission to post their review, prune and cleanup), following a worker's transcript (terminal and web), the Slack mirror's posts and the final message when a PR merges, quiet reviews in shared channels, review DMs, their cards and buttons, answering a review once, approving a shared thread's result line from the DM, the Slack bridge's routing (DMs vs. @mentions), its reconnect watchdog and restarts, its health in `minion doctor` and `minion status`, reopening closed tasks, flag reactions (and choosing their emoji), review requests from others and thread binding, PR babysitting, tasks with several PRs, and moving a home to another machine (`minion home` export, import, move and the guard against running it twice).
+The [coverage map](tests/coverage-map.md) lists where each original smoke
+check runs today.
 
 ## Status
 
-Prototype. Verified by `tests/smoke.sh` (530 checks, fake agents) and a live local trial with real Claude and Codex agents (see "Live trial" in [docs/design.md](docs/design.md)). Not yet exercised: real GitHub PRs and babysitting, reviews of real PRs, Coder hosts, Slack, and running minion itself on Linux (the code avoids macOS-only tools, and `minion home move` is tested with a stand-in for `coder ssh`).
+Prototype. Verified by `tests/run.sh` (fake agents) and a live local trial with real Claude and Codex agents (see "Live trial" in [docs/design.md](docs/design.md)). Not yet exercised: real GitHub PRs and babysitting, reviews of real PRs, Coder hosts, Slack, and running minion itself on Linux (the code avoids macOS-only tools, and `minion home move` is tested with a stand-in for `coder ssh`).
 
 Note: minion records trust for the folders it creates in `~/.claude.json` and `~/.codex/config.toml` so agents start unattended; set `TRUST_MINION_FOLDERS=0` to turn that off.
 

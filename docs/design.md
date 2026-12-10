@@ -296,7 +296,7 @@ Every supervisor inbox message from a person is tagged with its source: `cli:` (
 
 ## Verified for real
 
-Beyond `tests/smoke.sh` (fake agents, a stand-in for GitHub), these ran with real agents (a Claude Opus supervisor, Claude Sonnet and Codex workers):
+Beyond `tests/run.sh` (independent, parallel scenarios with fake agents and a stand-in for GitHub), these ran with real agents (a Claude Opus supervisor, Claude Sonnet and Codex workers):
 
 - **Research:** request, spawn, report, the supervisor relaying the findings with the decisions it needed, cleanup.
 - **Supervisor oversight:** on a local repo with no GitHub remote, a ship worker committed, pushed and honestly reported `blocked:`; the supervisor read the diff, found committed build artefacts and steered the worker to remove them, never editing the project itself.
