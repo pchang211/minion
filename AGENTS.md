@@ -12,7 +12,8 @@ The minion you are changing may also be running: the user's live instance runs f
 
 ## Testing
 
-- `bash tests/smoke.sh` runs the whole system with fake agents in a throwaway home and its own tmux server; it takes about 1–2 minutes and must end with `all passed`. `KEEP=1` keeps its temp folder for debugging.
+- `bash tests/smoke.sh` runs the whole system with fake agents in a throwaway home and its own tmux server; it takes about 4 minutes of awake time and must end with `all passed`. Run it in the foreground with a timeout. `KEEP=1` keeps its temp folder for debugging; `SMOKE_TIMING=1` prints each check's time and the slowest; `SMOKE_ONLY=<regex>` shows only matching checks and stops after the last of them (earlier steps still run, since checks build on each other); a step stuck for `SMOKE_STEP_SECS` (default 120) is killed and fails under the last check's name instead of hanging the suite.
+- A Mac that sleeps (lid closed on battery) pauses the suite: wall-clock time can reach hours while the awake time stays at minutes. `SMOKE_TIMING=1` shows both.
 - Add checks to `tests/smoke.sh` for any behavior you add or change, and update the check count in `README.md`.
 - For an ad-hoc try, use a throwaway home: `export MINION_HOME=$(mktemp -d)/home TMUX_TMPDIR=$(mktemp -d); unset TMUX; bin/minion init`.
 
