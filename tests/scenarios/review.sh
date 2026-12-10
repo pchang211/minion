@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+set -u
+. "$(dirname "$0")/../scenario.sh"
+
+fake_gh
+export PATH="$T/ghbin:$PATH"
+enable_web
+"$M" up >/dev/null
+web_sign_in
+mkdir -p "$T/dl"
+P() { "$M" prune "$@" 2>&1; }
+
+# review tasks: a project whose URL looks like GitHub but whose checkout's origin is
+# the local bare repo, a PR ref in that origin, the stand-in gh, and review skills
+# under a throwaway HOME.
+git clone -q "$T/origin.git" "$T/rvscratch"
+mkdir -p "$T/rvscratch/.claude/skills/rv-proj"; echo "base version" > "$T/rvscratch/.claude/skills/rv-proj/SKILL.md"
+git -C "$T/rvscratch" add .claude; git -C "$T/rvscratch" commit -q -m "review skill"; git -C "$T/rvscratch" push -q origin HEAD:main
+echo "pr version" > "$T/rvscratch/.claude/skills/rv-proj/SKILL.md"
+git -C "$T/rvscratch" commit -q -am "the PR"; git -C "$T/rvscratch" push -q origin HEAD:refs/pull/7/head
+PRHEAD=$(git -C "$T/rvscratch" rev-parse HEAD)
+git clone -q "$T/origin.git" "$T/rvcheckout"
+"$M" project add rvp https://github.com/acme/demo.git - - clone="$T/rvcheckout" >/dev/null
+"$M" project add rvq git@github.com:acme/demo.git - - clone="$T/rvcheckout" review=nosuch >/dev/null
+jq -n --arg h "$PRHEAD" '{state: "OPEN", baseRefName: "main", headRefOid: $h}' > "$T/pr-7.json"
+# PR 8 was merged into main; its refs/pull/8/head stays, as on GitHub. PR 60 was closed unmerged.
+git -C "$T/rvscratch" checkout -q -b pr8 origin/main; echo merged > "$T/rvscratch/merged.txt"
+git -C "$T/rvscratch" add merged.txt; git -C "$T/rvscratch" commit -q -m "PR 8"
+git -C "$T/rvscratch" push -q origin HEAD:refs/pull/8/head HEAD:main
+PR8HEAD=$(git -C "$T/rvscratch" rev-parse HEAD)
+jq -n --arg h "$PR8HEAD" '{state: "MERGED", baseRefName: "main", headRefOid: $h}' > "$T/pr-8.json"
+jq -n '{state: "CLOSED", baseRefName: "main", headRefOid: "0000000000000000000000000000000000000000"}' > "$T/pr-60.json"
+mkdir -p "$T/rvhome/.claude/skills/rv-test" "$T/rvhome/.agents/skills"
+echo "user review skill" > "$T/rvhome/.claude/skills/rv-test/SKILL.md"; echo "checklist" > "$T/rvhome/.claude/skills/rv-test/checklist.md"
+ln -s "$T/rvhome/.claude/skills/rv-test" "$T/rvhome/.agents/skills/rv-link"
+RVU=https://github.com/acme/demo/pull
+RV() { PATH="$T/ghbin:$PATH" HOME="$T/rvhome" "$M" spawn "$@" --mode headless --agent "$H" 2>&1; }
+RVT() { echo "$MINION_HOME/host/tasks/$1"; }
+RVM() { sed -n "s/^$2=//p" "$MINION_HOME/tasks/$1/meta"; }
+out=$(RV rx --kind review --project rvp); rc=$?
+check "a review needs --pr" '[ $rc != 0 ] && printf "%s" "$out" | grep -q "kind review needs --pr"'
+check "--pr is only for reviews" 'RV rx --kind ship --project rvp --task x --pr $RVU/7 | grep -q "pr is only for --kind review"'
+check "--base does not apply to a review" 'RV rx --kind review --project rvp --pr $RVU/7 --base main | grep -q "base does not apply to a review"'
+check "--pr must be a PR URL" 'RV rx --kind review --project rvp --pr https://github.com/acme/demo/issues/7 | grep -q "must be a full GitHub PR URL"'
+check "a PR from another repo is refused" 'RV rx --kind review --project rvp --pr https://github.com/other/demo/pull/7 | grep -q "is in other/demo, but project rvp is acme/demo"'
+check "a PR closed without merging is refused" 'RV rx --kind review --project rvp --pr $RVU/60 | grep -q "is CLOSED; only open or merged PRs can be reviewed"'
+check "--task is still required for ship and research" 'RV rx --kind ship --project rvp | grep -q "task or --task-file is required" && RV rx --kind research --project rvp | grep -q "task or --task-file is required"'
+check "a missing --review-skill is refused" 'RV rx --kind review --project rvp --pr $RVU/7 --review-skill nosuch | grep -q "review skill nosuch not found on local (looked in" && [ ! -e "$MINION_HOME/host/worktrees/rx" ] && [ ! -e "$MINION_HOME/tasks/rx" ]'
+check "a bad review skill name is refused" 'RV rx --kind review --project rvp --pr $RVU/7 --review-skill "a/../b" | grep -q "bad review skill name a/../b"'
+RV rv1 --kind review --project rvp --pr $RVU/7 --review-skill rv-test >/dev/null
+# (the fake worker's first turn adds a commit on top, so HEAD may already be one further)
+check "a review worktree is at the PR head" 'W=$MINION_HOME/host/worktrees/rv1; [ "$(git -C "$W" rev-parse HEAD)" = "$PRHEAD" ] || [ "$(git -C "$W" rev-parse HEAD~1)" = "$PRHEAD" ]'
+check "a review records the PR and head, never pr=" '[ "$(RVM rv1 review_pr)" = $RVU/7 ] && [ "$(RVM rv1 review_head)" = "$PRHEAD" ] && ! grep -q "^pr=" "$MINION_HOME/tasks/rv1/meta" && [ ! -s "$MINION_HOME/tasks/rv1/prs" ]'
+check "a review brief has the review instructions and the PR" 'grep -q "^# Definition of done (review)" "$MINION_HOME/tasks/rv1/brief.md" && grep -q "$RVU/7" "$MINION_HOME/tasks/rv1/brief.md" && ! grep -q "{{" "$MINION_HOME/tasks/rv1/brief.md"'
+check "status shows the reviewed PR" '"$M" status | grep "^rv1 " | grep -q "$RVU/7"'
+check "a user review skill is copied whole into the task folder" '[ "$(RVM rv1 review_skill_from)" = user ] && grep -q "user review skill" "$(RVT rv1)/review-skill/SKILL.md" && [ -f "$(RVT rv1)/review-skill/checklist.md" ] && grep -q "$(RVT rv1)/review-skill/SKILL.md" "$MINION_HOME/tasks/rv1/brief.md"'
+RV rv2 --kind review --project rvp --pr https://github.com/Acme/Demo/pull/7/ --review-skill rv-link >/dev/null
+check "a symlinked skill is copied with its contents" '[ "$(RVM rv2 review_skill_from)" = user ] && [ ! -L "$(RVT rv2)/review-skill" ] && [ ! -L "$(RVT rv2)/review-skill/SKILL.md" ] && grep -q "user review skill" "$(RVT rv2)/review-skill/SKILL.md"'
+"$M" done rv2 --discard >/dev/null
+RV rv3 --kind review --project rvp --pr $RVU/7 --review-skill rv-proj >/dev/null
+check "a project skill comes from the base branch, not the PR head" '[ "$(RVM rv3 review_skill_from)" = project ] && grep -q "base version" "$(RVT rv3)/review-skill/SKILL.md" && grep -q "pr version" "$MINION_HOME/host/worktrees/rv3/.claude/skills/rv-proj/SKILL.md"'
+"$M" done rv3 --discard >/dev/null
+RV rv4 --kind review --project rvq --pr $RVU/7 > "$T/rv4.out"
+check "a project's missing skill warns and falls back to the built-in review" 'grep -q "review skill nosuch not found on local; using the built-in review" "$T/rv4.out" && [ "$(RVM rv4 review_skill_from)" = builtin ] && grep -q "Focus areas, in order" "$MINION_HOME/tasks/rv4/brief.md" && [ ! -e "$(RVT rv4)/review-skill" ]'
+"$M" done rv4 --discard >/dev/null
+check "init leaves REVIEW_SKILL empty: no review skill unless configured" 'grep -q "^REVIEW_SKILL= " "$MINION_HOME/config" && ! grep -q "review-pr" "$MINION_HOME/config" "$ROOT/lib/common.sh"'
+RV rv0 --kind review --project rvp --pr $RVU/7 > "$T/rv0.out"
+check "with no skill configured anywhere, a review uses the built-in review without a warning" '[ "$(RVM rv0 review_skill_from)" = builtin ] && grep -q "Focus areas, in order" "$MINION_HOME/tasks/rv0/brief.md" && ! grep -q "not found" "$T/rv0.out" && [ ! -e "$(RVT rv0)/review-skill" ]'
+"$M" done rv0 --discard >/dev/null
+echo "REVIEW_SKILL=rv-test" >> "$MINION_HOME/config"
+RV rv7 --kind review --project rvp --pr $RVU/7 >/dev/null
+check "REVIEW_SKILL in config picks the skill when neither the project nor spawn names one" '[ "$(RVM rv7 review_skill)" = rv-test ] && [ "$(RVM rv7 review_skill_from)" = user ] && grep -q "user review skill" "$(RVT rv7)/review-skill/SKILL.md"'
+"$M" done rv7 --discard >/dev/null
+RV rv5 --kind review --project rvp --pr $RVU/7 --review-skill none >/dev/null
+check "--review-skill none uses the built-in review even when REVIEW_SKILL names one" '[ "$(RVM rv5 review_skill_from)" = builtin ] && grep -q "Focus areas, in order" "$MINION_HOME/tasks/rv5/brief.md"'
+"$M" done rv5 --discard >/dev/null
+RV rv6 --kind review --project rvp --pr $RVU/8 --review-skill none >/dev/null
+check "a merged PR can be reviewed at its head, and its brief allows posting on it" 'W=$MINION_HOME/host/worktrees/rv6; { [ "$(git -C "$W" rev-parse HEAD)" = "$PR8HEAD" ] || [ "$(git -C "$W" rev-parse HEAD~1)" = "$PR8HEAD" ]; } && [ "$(RVM rv6 review_state)" = MERGED ] && [ "$(RVM rv6 review_head)" = "$PR8HEAD" ] && grep -q "which was MERGED when this task started" "$MINION_HOME/tasks/rv6/brief.md" && grep -q "Post only if it is .OPEN. or .MERGED." "$MINION_HOME/tasks/rv6/brief.md"'
+"$M" done rv6 --discard >/dev/null
+wait_for 15 'idle rv1 needs-decision'
+"$M" send rv1 blue >/dev/null
+wait_for 15 'idle rv1 done'
+check "prune keeps a review that reported done without a report" 'P | grep -q "rv1 .*keep: reported done but wrote no report"'
+"$M" send rv1 report >/dev/null
+wait_for 15 'idle rv1 done && [ -s "$(RVT rv1)/report.md" ]'
+check "prune finishes a review that wrote its report" 'P --yes | grep -q "rv1 .*cleaned up: worker reported done"'
+check "cleanup deletes the review branch and keeps the report" '! git -C "$T/rvcheckout" rev-parse -q --verify refs/heads/minion/rv1 >/dev/null && "$M" report rv1 | grep -q "Answer: 42"'
+check "a review's report downloads as markdown (CLI and web)" '[ "$("$M" report rv1 --save "$T/dl")" = "$T/dl/rv1-report.md" ] && grep -q "Answer: 42" "$T/dl/rv1-report.md" && curl -s -D "$T/rv.h" -o "$T/rv.body" -b "$T/jar" "http://127.0.0.1:$PORT/report/rv1?download=1" && head -n 1 "$T/rv.h" | grep -q " 200" && cmp -s "$T/rv.body" "$T/dl/rv1-report.md" && grep -i "^content-disposition:" "$T/rv.h" | grep -q "filename=\"rv1-report.md\""'
+
+# Review workers may post their review: Claude gets allow rules scoped to the PR (the auto-mode classifier can't refuse it)
+SETTINGS() {  # <launch command>: print its --settings JSON
+  eval "set -- $1"; while [ $# -gt 0 ]; do [ "$1" = --settings ] && { printf '%s' "$2"; return; }; shift; done
+}
+for k in ship research review; do
+  mkdir -p "$MINION_HOME/tasks/pp$k" "$T/pptask$k"
+  printf 'id=pp%s\nkind=%s\nproject=demo\nhost=local\nagent=claude\nmode=interactive\nsession_uuid=U\nworktree=%s\ntask_dir=%s\nstate=working\ncreated=1\n' "$k" "$k" "$T" "$T/pptask$k" > "$MINION_HOME/tasks/pp$k/meta"
+done
+echo "review_pr=https://github.com/owner/repo/pull/123" >> "$MINION_HOME/tasks/ppreview/meta"
+sed 's/^mode=interactive$/mode=headless/' "$MINION_HOME/tasks/ppreview/meta" > "$T/pphl.meta"
+mkdir -p "$MINION_HOME/tasks/pphl"; sed 's/^id=ppreview$/id=pphl/' "$T/pphl.meta" > "$MINION_HOME/tasks/pphl/meta"
+PPOUT="$T/pp.out" LIB eval '
+  agent_trust() { :; }; host_write() { if [ "${2##*/}" = runner.env ]; then cat >> "$PPOUT.hl"; else cat >/dev/null; fi; }
+  host_run() { cat >/dev/null; printf "%s\n" "$5" > "$PPOUT.$2"; }
+  for k in ship research review hl; do start_worker_session pp$k fresh; done'
+check "a Claude review worker starts with allow rules for posting a COMMENT review and replies on its PR only" 'S=$(SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")"); printf "%s" "$S" | python3 -c "import json,sys; d=json.load(sys.stdin); a=d[\"permissions\"][\"allow\"]; assert d[\"editorMode\"]==\"normal\"; assert \"Bash(gh api repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api -X POST repos/owner/repo/pulls/123/reviews *)\" in a; assert \"Bash(gh api repos/owner/repo/pulls/123/comments/*/replies *)\" in a; assert \"Bash(gh pr review https://github.com/owner/repo/pull/123 --comment *)\" in a; assert \"Bash(gh pr comment https://github.com/owner/repo/pull/123 *)\" in a; assert \"Edit(/$T/pptaskreview/review-*.json)\" in a; assert \"Edit(/$T/pptaskreview/findings.json)\" in a; assert all(\"pulls/123\" in r or \"pull/123\" in r or r.startswith(\"Edit(\") for r in a)"'
+check "... nothing broader: no blanket gh rule, no approve or request-changes" 'SETTINGS "$(sed "s/; printf .*//" "$T/pp.out.minion-ppreview")" | python3 -c "import json,sys; a=json.load(sys.stdin)[\"permissions\"][\"allow\"]; assert len(a)==10; assert not any(r in (\"Bash(gh *)\", \"Bash(gh api *)\", \"Bash(gh pr *)\") or \"approve\" in r or \"request\" in r for r in a)"'
+check "... headless review turns (and take-over) carry them too" '(. "$T/pp.out.hl"; for c in "$HL_FIRST" "$HL_NEXT" "$HL_TAKE"; do SETTINGS "$c" | grep -q "pulls/123/reviews" || exit 1; done)'
+check "ship and research workers get no allow rules" '[ -s "$T/pp.out.minion-ppresearch" ] && ! grep -q permissions "$T/pp.out.minion-ppship" && ! grep -q permissions "$T/pp.out.minion-ppresearch" && grep -q editorMode "$T/pp.out.minion-ppship"'
+check "with AGENT_VIM=1 a review worker still gets its allow rules" 'LIB eval "AGENT_VIM=1 AGENT_REVIEW_PR=https://github.com/owner/repo/pull/123 agent_launch_cmd claude U x go" > "$T/pp.vim"; SETTINGS "$(cat "$T/pp.vim")" | grep -q "pulls/123/reviews" && ! grep -q editorMode "$T/pp.vim"'
+check "the review brief says posting is authorized, as a COMMENT, and how to report a refused post" 'grep -q "^\*\*Posting is authorized.\*\*" "$ROOT/templates/dod-review.md" && grep -q "never APPROVE or REQUEST_CHANGES" "$ROOT/templates/dod-review.md" && grep -q "posting the review was refused by .*the review is ready in {{TASK_DIR}}/review-<k>.json" "$ROOT/templates/dod-review.md"'
+
+finish

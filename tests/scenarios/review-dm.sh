@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -u
+. "$(dirname "$0")/../scenario.sh"
+
+# Review DMs: a review's decisions and results also reach the owner's DM, one thread per review
+# (the root first, later lines as replies, the root edited to say where things stand).
+echo DOWN > "$MINION_HOME/state/slack.dm"
+RDMETA() {  # <id> [<extra meta lines>]: a review of PR 5, waiting, local, with a task folder
+  mkdir -p "$MINION_HOME/tasks/$1" "$T/rdtask/$1/inbox"
+  printf 'id=%s\nkind=review\nproject=demo\nhost=local\nmode=interactive\nreview_pr=https://github.com/example/demo/pull/5\nstate=working\ntask_dir=%s\ncreated=1\n%s' "$1" "$T/rdtask/$1" "${2:-}" > "$MINION_HOME/tasks/$1/meta"
+}
+RDM() { sed -n "s/^$2=//p" "$MINION_HOME/tasks/$1/meta" | tail -n 1; }
+# A stand-in Slack: posts print a ts (50.<line>) like chat.postMessage; edits are flattened to one line.
+DMLIB() { DM="$T/dm.slack" LIB eval "SLACK_ENABLED=1; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; echo 50.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$(printf '%s' \"\$3\" | tr '\n' '~')\" >> \"\$DM\"; }; $1"; }
+RDQ="needs-decision: review of https://github.com/example/demo/pull/5: risk MEDIUM; posted 0 comment(s). Your call: #1 LOW api/x.py:40 retries forever. Reply in this thread \"post: 1\" or \"post: none\"."
+RDMETA rd1 'slack_channel=CREV
+slack_ts=8.1
+'
+DMLIB "handle_status_line rd1 '1 $RDQ'"
+check "a quiet review's needs-decision starts one DM thread for it, and nothing in the shared thread" '[ "$(cat "$T/dm.slack")" = "post|DOWN|-|*Review needs your call* · ${RDQ#needs-decision: }" ] && [ "$(RDM rd1 slack_dm_ts)" = 50.1 ]'
+check "... the supervisor's line says it went to the DM as well" 'grep -rqF "[rd1] $RDQ [quiet: not posted to the shared Slack thread CREV:8.1; sent to the user'"'"'s Slack DM]" "$MINION_HOME/supervisor/inbox"'
+check "... and each question a review asks is numbered" '[ "$(RDM rd1 dm_seq)" = 1 ]'
+DMLIB "handle_status_line rd1 '2 done: posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)'"
+check "its later lines are replies in that thread, and the root says where things stand" '[ "$(sed -n 3p "$T/dm.slack")" = "post|DOWN|50.1|*Review done* · posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)" ] && sed -n 2p "$T/dm.slack" | grep -qF "update|DOWN|50.1|*Review needs your call* · review of https://github.com/example/demo/pull/5: risk MEDIUM;" && sed -n 2p "$T/dm.slack" | grep -qF "~Now: done: posted 1 more comment(s)"'
+RDMETA rd2
+: > "$T/dm.slack"; DMLIB "handle_status_line rd2 '3 done: risk LOW; no concerns found'"
+check "a review started from the terminal (no thread) DMs its result too, with the PR link" '[ "$(cat "$T/dm.slack")" = "post|DOWN|-|*Review done* · risk LOW; no concerns found <https://github.com/example/demo/pull/5>" ] && grep -rqF "[rd2] done: risk LOW; no concerns found [sent to the user'"'"'s Slack DM]" "$MINION_HOME/supervisor/inbox"'
+RDMETA rd3 'slack_channel=D3
+slack_ts=8.1
+'
+: > "$T/dm.slack"; DMLIB "handle_status_line rd3 '4 done: risk LOW; no concerns found'"
+check "a review whose thread is already the DM gets no second thread" '[ "$(cat "$T/dm.slack")" = "post|D3|8.1|*rd3* · done: risk LOW; no concerns found <https://github.com/example/demo/pull/5>" ] && [ -z "$(RDM rd3 slack_dm_ts)" ]'
+RDMETA rd4; sed 's/^kind=review$/kind=ship/; s/rd4/rd5/' "$MINION_HOME/tasks/rd4/meta" > "$T/rd5.meta"; mkdir -p "$MINION_HOME/tasks/rd5"; mv "$T/rd5.meta" "$MINION_HOME/tasks/rd5/meta"
+: > "$T/dm.slack"; DMLIB "SLACK_DM_KINDS=; handle_status_line rd4 '5 done: risk LOW; no concerns found'; SLACK_DM_KINDS=review; handle_status_line rd5 '6 done: shipped'"
+check "SLACK_DM_KINDS= turns it off, and ship tasks send nothing to the DM" '[ ! -s "$T/dm.slack" ] && [ -z "$(RDM rd4 slack_dm_ts)" ] && [ -z "$(RDM rd5 slack_dm_ts)" ]'
+check "it is on by default, for reviews only" 'grep -q "^SLACK_DM_KINDS=review " "$MINION_HOME/config"'
+# A review someone else asked for: the owner hears at once, in the thread its results follow in
+RDMETA rd6
+: > "$T/dm.slack"; DMLIB ". \"\$MINION_ROOT/lib/slack.sh\"; SLACK_BOT_TOKEN=x; SLACK_OWNER_ID=UOWN; slack_post() { n=\$(( \$(cat \"\$DM\" | wc -l) + 1 )); printf 'post|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; echo 50.\$n; }; cmd_slack thread rd6 CREV:9.1 --requester '<@U2>' >/dev/null"
+check "a review requested by someone else DMs the owner at start: who asked, the PR, a link to the thread" '[ "$(sed -n 2p "$T/dm.slack")" = "post|DOWN|-|<@U2> asked for a review of <https://github.com/example/demo/pull/5> in <#CREV> (<https://slack.com/archives/CREV/p91|their thread>). I'"'"'m on it; what it finds, and any call for you, will follow in this thread." ] && [ "$(RDM rd6 slack_dm_ts)" = 50.2 ] && [ "$(RDM rd6 requested_by)" = U2 ]'
+RDMETA rd7
+: > "$T/dm.slack"; DMLIB ". \"\$MINION_ROOT/lib/slack.sh\"; SLACK_BOT_TOKEN=x; SLACK_OWNER_ID=UOWN; slack_post() { printf 'post|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; echo 50.1; }; cmd_slack thread rd7 CREV:9.2 --requester UOWN >/dev/null"
+check "... but not one the owner asked for" '[ "$(wc -l < "$T/dm.slack" | tr -d " ")" = 1 ] && [ -z "$(RDM rd7 slack_dm_ts)" ]'
+# Slack refusing the DM: kept, retried by the watcher, then the supervisor is told
+RDMETA rd8
+DMLIB "slack_post() { return 1; }; handle_status_line rd8 '7 done: risk LOW; no concerns found'"
+check "a DM Slack refused is kept for the watcher to retry, and the supervisor's line does not claim it was sent" '[ "$(RDM rd8 dm_pending)" = "done|risk LOW; no concerns found" ] && grep -rqF "[rd8] done: risk LOW; no concerns found" "$MINION_HOME/supervisor/inbox" && ! grep -rqF "[rd8] done: risk LOW; no concerns found [sent" "$MINION_HOME/supervisor/inbox"'
+DMLIB "slack_post() { return 1; }; slack_dm_retry rd8; slack_dm_retry rd8"
+check "... it is retried each round" '[ "$(RDM rd8 dm_tries)" = 2 ] && [ -n "$(RDM rd8 dm_pending)" ] && ! grep -rq "^\[rd8\] watcher: could not send" "$MINION_HOME/supervisor/inbox"'
+DMLIB "slack_post() { return 1; }; slack_dm_retry rd8"
+check "... and after three retries the supervisor is told to handle it" '[ -z "$(RDM rd8 dm_pending)" ] && grep -rq "^\[rd8\] watcher: could not send the user.s Slack DM about this review.s done line" "$MINION_HOME/supervisor/inbox"'
+RDMETA rd9
+DMLIB "slack_post() { return 1; }; handle_status_line rd9 '8 done: risk LOW; no concerns found'"
+: > "$T/dm.slack"; DMLIB "slack_dm_retry rd9"
+check "... a retry that gets through posts it and clears it" '[ "$(cat "$T/dm.slack")" = "post|DOWN|-|*Review done* · risk LOW; no concerns found <https://github.com/example/demo/pull/5>" ] && [ -z "$(RDM rd9 dm_pending)" ]'
+# minion decide: the first answer to each question wins, from anywhere
+RDMETA rda
+LIB handle_status_line rda "9 $RDQ"
+RDIN() { cat "$T/rdtask/rda/inbox/"*.msg 2>/dev/null; }
+"$M" decide rda "post: 1" --from slack-dm --words "post 1 please" > "$T/rd.out" 2>&1; rc=$?
+check "minion decide sends the first answer to the worker, with where and how the user said it" '[ $rc = 0 ] && [ "$(RDIN)" = "post: 1 (user via slack-dm: '"'"'post 1 please'"'"')" ] && grep -q "^decided: sent" "$T/rd.out"'
+check "... records it, and tells the supervisor so it stops asking" 'RDM rda decided_1 | grep -q "^slack-dm|[0-9]*|[0-9][0-9]:[0-9][0-9]|post: 1$" && grep -rqF "[rda] decided from slack-dm: post: 1" "$MINION_HOME/supervisor/inbox"'
+"$M" decide rda "post: none" --from supervisor --words "none" > "$T/rd.out" 2>&1; rc=$?
+check "a second answer is refused with exit 3 and what was answered first, and sends nothing" '[ $rc = 3 ] && grep -q "already answered from slack-dm at [0-9:]*: post: 1" "$T/rd.out" && [ "$(ls "$T/rdtask/rda/inbox/" | grep -c msg)" = 1 ]'
+"$M" send rda "post: 2" > "$T/rd.out" 2>&1; rc=$?
+check "minion send of a review's post: answer goes through the same guard" '[ $rc = 3 ] && grep -q "already answered" "$T/rd.out" && [ "$(ls "$T/rdtask/rda/inbox/" | grep -c msg)" = 1 ]'
+"$M" send rda "why #3?" >/dev/null 2>&1
+check "... other steering still goes straight to the worker" '[ "$(ls "$T/rdtask/rda/inbox/" | grep -c msg)" = 2 ]'
+LIB handle_status_line rda "10 $RDQ"
+check "a re-review's new question is numbered after the first" '[ "$(RDM rda dm_seq)" = 2 ]'
+"$M" decide rda "post: 1" --from slack-dm --seq 1 > "$T/rd.out" 2>&1; rc=$?
+check "an answer to the older question is refused as out of date" '[ $rc != 0 ] && [ $rc != 3 ] && grep -q "out of date" "$T/rd.out" && [ "$(ls "$T/rdtask/rda/inbox/" | grep -c msg)" = 2 ]'
+MINION_FROM=web "$M" send rda "post: none" > "$T/rd.out" 2>&1; rc=$?
+check "... while the new question takes a new answer, from the web page too" '[ $rc = 0 ] && grep -rqx "post: none (user via web)" "$T/rdtask/rda/inbox/" && [ "$(ls "$T/rdtask/rda/inbox/" | grep -c msg)" = 3 ]'
+check "minion decide refuses other kinds, tasks not asking, and answers that are not post:" '! "$M" decide rd5 "post: 1" --from cli 2>/dev/null && ! "$M" decide rd2 "post: 1" --from cli 2>/dev/null && ! "$M" decide rda "yes" --from cli 2>/dev/null && ! "$M" decide rda "post: 1" 2>/dev/null'
+check "the supervisor contract relays reviews in chat even when the DM went out, and answers with minion decide" 'A=$MINION_HOME/supervisor/AGENTS.md; grep -q "^## Review DMs" "$A" && grep -q "even when the DM went out" "$A" && grep -q "minion decide <id> \"post: 2,5\" --from supervisor" "$A" && grep -q "decided from <where>" "$A" && ! grep -q "minion send <id> \"post:" "$A" && grep -q -- "--requester <@user>" "$A"'
+# Review cards: built from the worker's findings.json, with checkboxes and Post buttons
+FINDINGS() {  # <id> <number of findings to decide>: a findings.json like a worker writes
+  jq -n --argjson k "$2" '{pr: "https://github.com/example/demo/pull/5", title: "Retry <jobs> & more", author: "dev1", head: "abc1234",
+    risk: "MEDIUM", risk_reason: "Touches the job runner.", posted: [{url: "https://github.com/example/demo/pull/5#pullrequestreview-1", findings: [1]}],
+    findings: ([{n: 1, sev: "HIGH", conf: "high", where: "a.py:1", what: "x", comment: "c", action: "posted"},
+                {n: 2, sev: "HIGH", conf: "high", where: "db/m.py:12", what: "drops the index", comment: "", action: "already_raised", raised_by: "dev2"},
+                {n: 4, sev: "NIT", conf: "low", where: "b.py:2", what: "naming", comment: "", action: "already_raised", raised_by: "dev3"}]
+               + [range($k) | {n: (. * 3 + 3), sev: "LOW", conf: "high", where: "api/u.py:\(. + 40)", what: "retries <forever>", comment: "Cap it.", action: "decide"}])}' > "$T/rdtask/$1/findings.json"
+}
+# A stand-in Slack that records blocks: posts print a ts; "post|ch|thread|text|blocks", "update|ch|ts|blocks".
+CARDLIB() { DM="$T/card.slack" LIB eval "SLACK_ENABLED=1; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" \"\${4:-}\" >> \"\$DM\"; echo 60.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\${4:-}\" >> \"\$DM\"; }; $1"; }
+CARD() { sed -n "${1}p" "$T/card.slack" | cut -d'|' -f5-; }   # the blocks of line <n>
+RDMETA rdc; FINDINGS rdc 2
+: > "$T/card.slack"; CARDLIB "handle_status_line rdc '11 $RDQ'"
+check "a review's decision reaches the DM as a card: title, PR link, who asked or where, risk, what was posted" 'CARD 1 | jq -e ".[0].text.text == \"Review: Retry <jobs> & more\" and (.[1].elements[0].text | startswith(\"<https://github.com/example/demo/pull/5|example/demo#5> · by dev1 · started from the terminal or the web page\")) and (.[2].text.text | contains(\"*Risk: MEDIUM* — Touches the job runner.\") and contains(\"Posted 1 comment(s): <https://github.com/example/demo/pull/5#pullrequestreview-1|review>\"))" >/dev/null'
+check "... one section per finding to decide, with severity, confidence, place, what goes wrong (escaped) and the draft" 'CARD 1 | jq -e "[.[] | select(.type == \"section\" and (.text.text | startswith(\"*#\")))] | length == 2 and (.[0].text.text == \"*#3 LOW* · high confidence · \`api/u.py:40\`\nretries &lt;forever&gt;\n> Draft: Cap it.\")" >/dev/null'
+check "... checkboxes for them, and Post selected / Post all / Post none for this question" 'CARD 1 | jq -e "([.[] | select(.block_id == \"pick\") | .elements[0].options[].value] == [\"3\", \"6\"]) and ([.[] | select(.block_id == \"answer\") | .elements[] | [.action_id, .value]] == [[\"minion_post_selected\", \"rdc:1\"], [\"minion_post_all\", \"rdc:1:3,6\"], [\"minion_post_none\", \"rdc:1\"]])" >/dev/null'
+check "... and the findings others already raised: serious ones named, minor ones counted" 'CARD 1 | jq -e "any(.[]; .type == \"context\" and .elements[0].text == \"Already raised by others: #2 HIGH \`db/m.py:12\`: drops the index (raised by dev2) · +1 minor\")" >/dev/null && [ "$(RDM rdc dm_card_ts)" = 60.1 ] && [ -s "$MINION_HOME/tasks/rdc/dm_card.json" ]'
+: > "$T/card.slack"; CARDLIB 'slack_dm_now rdc "decided (slack-dm, 10:00): post: 3; posting…"'
+check "a decision edits the card: buttons and checkboxes gone, the answer shown" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "update|DOWN|60.1" ] && cut -d"|" -f4- "$T/card.slack" | jq -e "(map(.type) | index(\"actions\")) == null and .[-1].elements[0].text == \"Now: decided (slack-dm, 10:00): post: 3; posting…\" and any(.[]; .block_id == \"footer\")" >/dev/null'
+RDMETA rdd; FINDINGS rdd 12
+: > "$T/card.slack"; CARDLIB "handle_status_line rdd '12 $RDQ'"
+check "more than 10 findings to decide: 10 checkboxes, the rest by reply, Post all takes every one" 'CARD 1 | jq -e "([.[] | select(.block_id == \"pick\") | .elements[0].options | length] == [10]) and any(.[]; .type == \"context\" and .elements[0].text == \"+2 more: reply with their numbers\") and ([.[] | select(.block_id == \"answer\") | .elements[1].value] == [\"rdd:1:3,6,9,12,15,18,21,24,27,30,33,36\"]) and length <= 50" >/dev/null'
+RDMETA rde; echo '{"risk": "LOW", "findings": [{"n": "1", "sev": "LOW", "action": "decide"}]}' > "$T/rdtask/rde/findings.json"
+: > "$T/card.slack"; CARDLIB "handle_status_line rde '13 $RDQ'"
+check "an invalid findings.json falls back to the plain line" '[ "$(cat "$T/card.slack")" = "post|DOWN|-|*Review needs your call* · ${RDQ#needs-decision: }|" ] && grep -q "findings.json of rde is not valid" "$MINION_HOME/state/minion.log"'
+RDMETA rdf; FINDINGS rdf 1
+: > "$T/card.slack"; CARDLIB 'slack_post() { [ -n "${4:-}" ] && return 1; printf "post|%s|%s|%s|\n" "$1" "$2" "$3" >> "$DM"; echo 61.1; }; handle_status_line rdf "14 done: risk LOW; posted 1 comment(s)"'
+check "a card Slack refuses is posted again as plain text" '[ "$(cat "$T/card.slack")" = "post|DOWN|-|*Review done* · risk LOW; posted 1 comment(s) <https://github.com/example/demo/pull/5>|" ] && [ "$(RDM rdf slack_dm_ts)" = 61.1 ] && [ -z "$(RDM rdf dm_card_ts)" ]'
+RDMETA rdg 'slack_channel=D3
+slack_ts=8.1
+'; FINDINGS rdg 1
+: > "$T/card.slack"; CARDLIB "handle_status_line rdg '15 $RDQ'"
+check "a review whose thread is the DM gets its card there, in place of the plain line" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "post|D3|8.1" ] && CARD 1 | jq -e "any(.[]; .block_id == \"answer\")" >/dev/null && [ -z "$(RDM rdg slack_dm_ts)" ] && [ "$(RDM rdg dm_card_ts)" = 60.1 ]'
+check "the review brief has the worker write findings.json before each decision or result" 'B=$ROOT/templates/dod-review.md; grep -q "^# Write findings.json" "$B" && grep -q "Before every .needs-decision:. or .done:. report" "$B" && grep -q "\"action\": \"decide\"" "$B"'
+# A quiet review's result line: proposed in the DM with buttons, posted to the shared thread once
+LINELIB() { DM="$T/line.slack" LIB eval "SLACK_ENABLED=1; SLACK_BOT_TOKEN=x; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" \"\${4:-}\" >> \"\$DM\"; echo 70.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; }; $1"; }
+RDMETA rdl 'slack_channel=CREV
+slack_ts=8.1
+slack_dm_ts=50.9
+'
+LINE="Risk LOW; posted 1 comment (https://github.com/example/demo/pull/5#pullrequestreview-1). #2 HIGH db/m.py:12 drops the index, already raised by dev2."
+: > "$T/line.slack"; LINELIB "cmd_slack propose-line rdl '$LINE' > \"\$DM.out\""
+check "propose-line stores the line and shows it in the review's DM thread with Post to thread / Don't post" '[ "$(RDM rdl thread_line)" = "$LINE" ] && [ "$(cut -d"|" -f1-3 "$T/line.slack")" = "post|DOWN|50.9" ] && cut -d"|" -f5- "$T/line.slack" | jq -e "([.[1].elements[] | [.action_id, .value]] == [[\"minion_line_post\", \"rdl\"], [\"minion_line_skip\", \"rdl\"]]) and (.[0].text.text | contains(\"<https://slack.com/archives/CREV/p81|the thread in <#CREV>>\") and contains(\">$LINE\"))" >/dev/null && [ "$(RDM rdl thread_line_ts)" = 70.1 ] && grep -q "Post to thread / Don.t post" "$T/line.slack.out"'
+check "... and nothing goes to the shared thread yet" '! grep -q "^post|CREV|" "$T/line.slack"'
+: > "$T/line.slack"; LINELIB "( MINION_FROM=slack-dm cmd_slack post-line rdl >/dev/null )"
+check "Post to thread posts it once in the shared thread, tells the supervisor and settles the proposal" '[ "$(sed -n 1p "$T/line.slack")" = "post|CREV|8.1|$LINE|" ] && [ "$(sed -n 2p "$T/line.slack")" = "update|DOWN|70.1|Posted to the shared thread: $LINE" ] && RDM rdl thread_line_done | grep -q "^posted|slack-dm|" && grep -rqF "[rdl] result line posted to the shared Slack thread (from slack-dm): $LINE" "$MINION_HOME/supervisor/inbox"'
+: > "$T/line.slack"; LINELIB "( cmd_slack post-line rdl --text 'again' ) 2>\"\$DM.err\"; echo \$? > \"\$DM.rc\"; ( cmd_slack skip-line rdl ) 2>>\"\$DM.err\"; echo \$? >> \"\$DM.rc\""
+check "a second post, or Don't post after it, is refused with exit 3 and posts nothing" '[ "$(cat "$T/line.slack.rc" | tr "\n" " ")" = "3 3 " ] && [ ! -s "$T/line.slack" ] && grep -q "^already posted from slack-dm at" "$T/line.slack.err"'
+RDMETA rdm 'slack_channel=CREV
+slack_ts=8.2
+archived=1
+'
+: > "$T/line.slack"; LINELIB "cmd_slack propose-line rdm 'Risk LOW; no concerns found.' >/dev/null; ( MINION_FROM=slack-dm cmd_slack post-line rdm --text 'Risk LOW, nothing to add.' >/dev/null )"
+check "the owner's own wording (a thread: reply) is posted instead, even after the review was cleaned up" 'grep -qx "post|CREV|8.2|Risk LOW, nothing to add.|" "$T/line.slack" && RDM rdm thread_line_done | grep -q "^posted|"'
+RDMETA rdn 'slack_channel=CREV
+slack_ts=8.3
+'
+: > "$T/line.slack"; LINELIB "cmd_slack propose-line rdn 'x' >/dev/null; ( MINION_FROM=slack-dm cmd_slack skip-line rdn >/dev/null ); ( cmd_slack post-line rdn ) 2>/dev/null; echo \$? > \"\$DM.rc\""
+check "Don't post records it, and a later post is refused" 'RDM rdn thread_line_done | grep -q "^skipped|slack-dm|" && [ "$(cat "$T/line.slack.rc")" = 3 ] && ! grep -q "^post|CREV|8.3" "$T/line.slack" && grep -q "^update|DOWN|.*|Not posted to the shared thread.$" "$T/line.slack"'
+check "propose-line is only for a review in a shared thread" '! LINELIB "cmd_slack propose-line rd3 x" 2>/dev/null && ! LINELIB "cmd_slack propose-line rd2 x" 2>/dev/null'
+check "the supervisor contract proposes the result line, and posts it only on approval, once" 'A=$MINION_HOME/supervisor/AGENTS.md; grep -q "minion slack propose-line <id> \"<line>\"" "$A" && grep -q "minion slack post-line <id>" "$A" && grep -q "minion slack skip-line <id>" "$A" && ! grep -q "post it with .minion slack reply" "$A"'
+rm -f "$MINION_HOME/state/slack.dm"
+
+finish
