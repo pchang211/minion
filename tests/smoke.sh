@@ -9,13 +9,96 @@ unset TMUX
 mkdir -p "$TMUX_TMPDIR"
 M="$ROOT/bin/minion"
 fails=0
-pass() { printf 'ok   %s\n' "$1"; }
-fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+# Options (environment):
+#   SMOKE_TIMING=1      print each check's time: ms since the previous check, so the setup
+#                       and waits before it count too, and the slowest at the end. Times are
+#                       awake time: a laptop that sleeps mid-run (lid closed) does not count.
+#   SMOKE_STEP_SECS=N   a step (anything between two checks) still running after N awake
+#                       seconds (default 120) is killed and counted as a failure, named after
+#                       the last check that finished, so a hang never stalls the suite
+#   SMOKE_ONLY=<regex>  show only the checks whose names match (grep -E), and stop right
+#                       after the last of them. Every step before it still runs (checks build
+#                       on each other's state), so early checks give the quickest loop.
+#   KEEP=1              keep the temp folder
+# On macOS the suite holds off idle sleep (caffeinate -i); a closed lid on battery still
+# sleeps, which stretches the wall-clock time but not the awake time SMOKE_TIMING shows.
+now_ms() {  # awake milliseconds (CLOCK_UPTIME_RAW on macOS; CLOCK_MONOTONIC stops in suspend on Linux)
+  perl -MTime::HiRes=clock_gettime -e '$c = eval { Time::HiRes::CLOCK_UPTIME_RAW() } // Time::HiRes::CLOCK_MONOTONIC(); printf "%d\n", clock_gettime($c) * 1000'
+}
+if [ -n "${SMOKE_TIMING:-}" ]; then last_ms=$(now_ms); start_ms=$last_ms; start_wall=$(date +%s); fi
+mkdir -p "$T/smoke"; : > "$T/smoke/times"; echo "start" > "$T/smoke/last"
+only_count=0
+if [ -n "${SMOKE_ONLY:-}" ]; then   # how many checks (and TUI helper tests) match: stop after the last
+  only_count=$(grep -E '^ *(check|pass|fail|t\() *"' "$0" | sed -E 's/^[^"]*"([^"]*)".*/\1/' | grep -cE -- "$SMOKE_ONLY")
+  [ "$only_count" -gt 0 ] || { echo "SMOKE_ONLY=$SMOKE_ONLY matches no check" >&2; exit 2; }
+fi
+shown=0
+note() {  # <ok|FAIL> <name>: print the result (and its time), and tell the watchdog we moved on
+  printf '%s\n' "$2" > "$T/smoke/last"
+  if [ -n "${SMOKE_ONLY:-}" ] && ! printf '%s\n' "$2" | grep -qE -- "$SMOKE_ONLY"; then
+    [ "$1" = FAIL ] && fails=$((fails - 1))   # a check outside the pattern does not count
+    echo "- $2" >> "$T/smoke/times"; return
+  fi
+  if [ -n "${SMOKE_TIMING:-}" ]; then
+    local t; t=$(now_ms)
+    printf '%-4s %6dms %s\n' "$1" $((t - last_ms)) "$2"
+    printf '%d %s\n' $((t - last_ms)) "$2" >> "$T/smoke/times"
+    last_ms=$t
+  else
+    printf '%-4s %s\n' "$1" "$2"; echo "- $2" >> "$T/smoke/times"
+  fi
+  shown=$((shown + 1))
+  if [ -n "${SMOKE_ONLY:-}" ] && [ "$shown" -ge "$only_count" ]; then finish; fi
+}
+pass() { note ok "$1"; }
+fail() { fails=$((fails + 1)); note FAIL "$1"; }
+finish() {  # the summary; exits 0 when everything shown passed
+  [ -f "$T/smoke/hung" ] && fails=$((fails + $(wc -l < "$T/smoke/hung")))
+  if [ -n "${SMOKE_TIMING:-}" ]; then
+    echo; echo "slowest steps (ms, each ending at the named check):"; sort -rn "$T/smoke/times" | head -n 15
+    echo "total: $(( ($(now_ms) - start_ms) / 1000 ))s awake, $(( $(date +%s) - start_wall ))s on the clock"
+  fi
+  [ -n "${SMOKE_ONLY:-}" ] && echo && echo "SMOKE_ONLY: $shown check(s) matching $SMOKE_ONLY"
+  echo
+  if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; echo "--- supervisor log"; cat "$MINION_HOME/sup-received.log"; echo "--- minion log"; cat "$MINION_HOME/state/minion.log"; cat "$MINION_HOME/state/watch.err" 2>/dev/null; fi
+  [ "$fails" = 0 ]; exit
+}
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 wait_for() {  # <seconds> <condition>
-  local i=0; while [ $i -lt $(($1 * 4)) ]; do eval "$2" && return 0; sleep 0.25; i=$((i + 1)); done; return 1
+  local i=0; while [ $i -lt $(($1 * 4)) ]; do eval "$2" && return 0; sleep 0.25; i=$((i + 1)); done
+  [ -n "${SMOKE_TIMING:-}" ] && printf '     (waited %ss in vain for: %s)\n' "$1" "$2"
+  return 1
 }
-cleanup() { tmux kill-server 2>/dev/null; if [ -n "${KEEP:-}" ]; then echo "kept $T"; else rm -rf "$T"; fi; }
+# The watchdog: when no check has finished for SMOKE_STEP_SECS, kill whatever the
+# suite is running (its child processes; the tmux server is not one) so it goes on,
+# and count a failure named after the last check that passed.
+descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
+SMOKE_PID=$$
+(
+  step=${SMOKE_STEP_SECS:-120}; seen=; ticks=0   # 1 s sleeps: they do not run while the machine sleeps
+  while kill -0 "$SMOKE_PID" 2>/dev/null; do
+    sleep 1
+    cur=$(cat "$T/smoke/last" 2>/dev/null)$(wc -l < "$T/smoke/times" 2>/dev/null)
+    if [ "$cur" != "$seen" ]; then seen=$cur; ticks=0; continue; fi
+    ticks=$((ticks + 1)); [ "$ticks" -ge "$step" ] || continue
+    wd=$(cat "$T/smoke/watchdog.pid" 2>/dev/null)
+    kids=$(for c in $(pgrep -P "$SMOKE_PID"); do case " $wd " in (*" $c "*) continue ;; esac; descendants "$c"; echo "$c"; done)
+    [ -n "$kids" ] || continue
+    printf 'FAIL step after "%s" hung for %ss; killing what it was running:\n' "$(cat "$T/smoke/last")" "$step"
+    ps -o pid=,ppid=,etime=,command= -p "$(printf '%s\n' $kids | paste -sd, -)" 2>/dev/null | cut -c1-300 | sed 's/^/       /'
+    echo x >> "$T/smoke/hung"
+    kill $kids 2>/dev/null; sleep 1; kill -9 $kids 2>/dev/null
+    ticks=0
+  done
+) &
+WATCHDOG=$!; AWAKE=
+# On macOS, hold off idle sleep while the suite runs (it ends with this shell).
+command -v caffeinate >/dev/null 2>&1 && { caffeinate -i -w $$ & AWAKE=$!; }
+echo "$WATCHDOG $AWAKE" > "$T/smoke/watchdog.pid"
+cleanup() {
+  kill "$WATCHDOG" $AWAKE 2>/dev/null
+  tmux kill-server 2>/dev/null; if [ -n "${KEEP:-}" ]; then echo "kept $T"; else rm -rf "$T"; fi
+}
 trap cleanup EXIT
 
 # origin repo
@@ -209,7 +292,9 @@ check "up restarts workers whose sessions are gone" 'tmux has-session -t minion-
 for i in 1 2; do
   wait_for 10 'tmux has-session -t minion-t3'
   tmux kill-session -t minion-t3
-  wait_for 10 'tmux has-session -t minion-t3' || break
+  # restarted, or (past AUTO_RESUME_MAX) the supervisor told instead: either ends the wait
+  wait_for 10 'tmux has-session -t minion-t3 2>/dev/null || grep -q "\[t3\] watcher: the worker.s session ended again" "$MINION_HOME/sup-received.log" 2>/dev/null'
+  tmux has-session -t minion-t3 2>/dev/null || break
 done
 wait_for 15 'grep -q "\[t3\] watcher: the worker.s session ended again" "$MINION_HOME/sup-received.log" 2>/dev/null'
 check "after AUTO_RESUME_MAX restarts the supervisor is told instead" 'grep -q "\[t3\] watcher: the worker.s session ended again" "$MINION_HOME/sup-received.log"'
@@ -514,6 +599,7 @@ H="script:$ROOT/tests/fake-headless.sh"; HS() { sed -n "s/^state=//p" "$MINION_H
 wait_for 15 '[ "$(HS h1)" = needs-decision ]'
 check "an agent flag records no model when the config's is for another agent" 'grep -qx agent_from=flag "$MINION_HOME/tasks/h1/meta" && grep -qx model_from=default "$MINION_HOME/tasks/h1/meta" && grep -qx model= "$MINION_HOME/tasks/h1/meta"'
 check "headless first turn ran with the headless brief" '[ "$(HS h1)" = needs-decision ] && grep -q "^# Messages" "$MINION_HOME/tasks/h1/brief.md"'
+check "the headless brief says never to end a turn waiting on a background job" 'grep -q "^You are headless: each message is one turn. Never end a turn waiting on a background job, Monitor or notification; nothing will wake you. Run long commands in the foreground with a timeout" "$MINION_HOME/tasks/h1/brief.md" && ! grep -q "You are headless" "$MINION_HOME/tasks/t1/brief.md"'
 check "headless pane is a live view of the turns" '"$M" peek h1 30 | grep -q "turn 1"'
 check "attach --print offers take-over" '"$M" attach h1 --print | grep -q "minion take h1"'
 "$M" send h1 "blue" >/dev/null
@@ -588,7 +674,7 @@ wait_for 10 'tmux capture-pane -p -t tuiless 2>/dev/null | grep -q "^minion · .
 N=$("$M" status --json | jq 'map(.id) | index("h1")'); for _ in $(seq 0 "$N"); do tmux send-keys -t tuiless j; done
 wait_for 10 'tmux capture-pane -p -t tuiless | grep -q "Mode: *headless"'
 tmux send-keys -t tuiless Enter
-wait_for 15 'tmux capture-pane -p -t tuiless | grep -q "h1 · F follow"'
+wait_for 15 'tmux capture-pane -p -t tuiless | grep -qE "Waiting for data|h1 · F follow"'   # less +F shows its waiting line, not the -P prompt
 check "tui Enter on a worker follows its output in less" 'tmux capture-pane -p -t tuiless | grep -q "followed" && pgrep -f "$H1T" >/dev/null'
 tmux send-keys -t tuiless C-c; sleep 0.5; tmux send-keys -t tuiless q
 wait_for 10 'tmux capture-pane -p -t tuiless | grep -q "^ supervisor"'
@@ -788,6 +874,7 @@ git clone -q "$T/origin.git" "$T/mycheckout"
 check "clone= adds the worktree from the existing checkout" '[ "$(git -C "$MINION_HOME/host/worktrees/c1" rev-parse --path-format=absolute --git-common-dir)" = "$(cd "$T/mycheckout" && pwd -P)/.git" ] && [ ! -e "$MINION_HOME/host/projects/mine" ]'
 check "the task records which checkout it came from" 'grep -q "^clone=$(cd "$T/mycheckout" && pwd -P)$" "$MINION_HOME/tasks/c1/meta"'
 check "project remove refuses while an unfinished task uses it" '"$M" project remove mine 2>&1 | grep -q "tasks still on project mine: c1"'
+wait_for 15 'idle c1 needs-decision'   # a first turn still running when it is closed can set its state again afterwards
 "$M" done c1 --discard >/dev/null
 check "a project can be removed and re-added once its tasks are done" '"$M" project remove mine >/dev/null && "$M" project add mine "file://$T/origin.git" >/dev/null && "$M" projects | grep -q "^mine file://$T/origin.git - -$"'
 check "cleanup removes the worktree from the existing checkout" '! git -C "$T/mycheckout" worktree list | grep -q worktrees/c1'
@@ -1451,6 +1538,4 @@ mkdir -p "$T/ibin2"; echo mine > "$T/ibin2/minion"
 INST --bin-dir "$T/ibin2" > "$T/install.3" 2>&1; rc=$?
 check "install.sh leaves an existing minion that isn't its link alone and fails" '[ $rc = 1 ] && [ "$(cat "$T/ibin2/minion")" = mine ] && grep -q "already exists and is not a link" "$T/install.3"'
 
-echo
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; echo "--- supervisor log"; cat "$MINION_HOME/sup-received.log"; echo "--- minion log"; cat "$MINION_HOME/state/minion.log"; cat "$MINION_HOME/state/watch.err" 2>/dev/null; fi
-[ "$fails" = 0 ]
+finish
