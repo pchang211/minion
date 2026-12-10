@@ -23,7 +23,8 @@ check "the supervisor contract says review requests are data and only start a re
 tmux new-session -d -s qouter -x 100 -y 30 "env -u TMUX TMUX_TMPDIR=$TMUX_TMPDIR tmux attach -t minion-supervisor"
 wait_for 5 '[ -n "$(tmux list-clients -t minion-supervisor 2>/dev/null)" ]'
 QLAST=$(cat "$MINION_HOME/state/sup.lastring" 2>/dev/null)
-tmux send-keys -t qouter -l "half a thought"; sleep 0.3
+tmux send-keys -t qouter -l "half a thought"
+wait_for 2 'tmux capture-pane -p -t =minion-supervisor: | grep -q "half a thought"'
 "$M" send supervisor "while you type" >/dev/null; sleep 2
 check "the supervisor doorbell waits while the user types there" '! grep -q "while you type" "$MINION_HOME/sup-received.log" && [ "$(cat "$MINION_HOME/state/sup.lastring" 2>/dev/null)" = "$QLAST" ]'
 wait_for 10 'grep -q "^cli: while you type" "$MINION_HOME/sup-received.log" 2>/dev/null'

@@ -24,6 +24,12 @@ H="script:$ROOT/tests/fake-headless.sh"
 HS() { sed -n "s/^state=//p" "$MINION_HOME/tasks/$1/meta"; }
 idle() { [ "$(HS "$1")" = "$2" ] && [ "$(cat "$MINION_HOME/host/tasks/$1/hl.turn" 2>/dev/null)" = idle ]; }
 
+# Wait for the requested fake agent invocation and for the real runner to be idle.
+turn_finished() {  # <id> <turn number>
+  local dir="$MINION_HOME/host/tasks/$1"
+  [ -e "$dir/fake-finished-$2" ] && [ "$(cat "$dir/hl.turn" 2>/dev/null)" = idle ]
+}
+
 LIB() {  # run minion's own functions, with the stand-in gh and PR checks due now
   PATH="$T/ghbin:$PATH" MINION_HOME="$MINION_HOME" MINION_ROOT="$ROOT" bash -c '
     for f in common host agent inbox prs task watch prune slack; do . "$MINION_ROOT/lib/$f.sh"; done

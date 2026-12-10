@@ -288,35 +288,35 @@ the Python helper run aborts or any helper assertion fails.
 | 773 | refusals leave no hold behind | [edit](scenarios/edit.sh) |
 | 781 | edit on a Coder worker says it is connecting, once, before reaching the host | [edit](scenarios/edit.sh) |
 | 782 | edit on a local worker says nothing about connecting | [edit](scenarios/edit.sh) |
-| 794 | prune keeps live tasks | [reopen-prune](scenarios/reopen-prune.sh) |
-| 798 | prune is a dry run by default | [reopen-prune](scenarios/reopen-prune.sh) |
-| 799 | the dry run already shows cleanup refusing unpushed work | [reopen-prune](scenarios/reopen-prune.sh) |
-| 801 | prune cleans up a finished, pushed task | [reopen-prune](scenarios/reopen-prune.sh) |
-| 802 | prune refuses a finished task with unpushed work | [reopen-prune](scenarios/reopen-prune.sh) |
-| 803 | prune deletes a local branch whose work is on the remote | [reopen-prune](scenarios/reopen-prune.sh) |
-| 804 | prune keeps the remote branch without --remote | [reopen-prune](scenarios/reopen-prune.sh) |
-| 814 | prune keeps a research task that reported done without a report | [reopen-prune](scenarios/reopen-prune.sh) |
-| 815 | an open PR outranks the worker's done | [reopen-prune](scenarios/reopen-prune.sh) |
-| 819 | prune keeps a finished research task open by default and says how to close it | [reopen-prune](scenarios/reopen-prune.sh) |
-| 820 | prune usage names --include-research | [reopen-prune](scenarios/reopen-prune.sh) |
-| 824 | prune --include-research cleans up a finished research task | [reopen-prune](scenarios/reopen-prune.sh) |
-| 825 | a merged PR finishes a ship task | [reopen-prune](scenarios/reopen-prune.sh) |
-| 826 | --remote deletes branches that landed | [reopen-prune](scenarios/reopen-prune.sh) |
-| 827 | --older-than deletes old records here and on the host | [reopen-prune](scenarios/reopen-prune.sh) |
-| 828 | a ship with unpushed commits keeps its branch and record | [reopen-prune](scenarios/reopen-prune.sh) |
-| 829 | prune leaves unfinished tasks alone | [reopen-prune](scenarios/reopen-prune.sh) |
-| 836 | reopen refuses a task that is not closed | [reopen-prune](scenarios/reopen-prune.sh) |
-| 839 | reopen recreates a research task's worktree at the same path, from the base once its branch is gone | [reopen-prune](scenarios/reopen-prune.sh) |
-| 840 | reopen restores the record: open again, in its state from before | [reopen-prune](scenarios/reopen-prune.sh) |
-| 841 | reopen restarts the worker's session and keeps its report | [reopen-prune](scenarios/reopen-prune.sh) |
-| 844 | a reopened worker continues the same conversation | [reopen-prune](scenarios/reopen-prune.sh) |
-| 853 | reopen uses the task's branch when it is still here | [reopen-prune](scenarios/reopen-prune.sh) |
-| 856 | reopen takes the branch from the remote when the local one is gone | [reopen-prune](scenarios/reopen-prune.sh) |
-| 863 | reopen refuses when the Claude conversation is gone, looking where Claude keeps it | [reopen-prune](scenarios/reopen-prune.sh) |
-| 865 | reopen refuses when the Codex conversation is gone | [reopen-prune](scenarios/reopen-prune.sh) |
-| 868 | reopen refuses when the conversation never started | [reopen-prune](scenarios/reopen-prune.sh) |
-| 870 | reopen refuses when the task folder is gone | [reopen-prune](scenarios/reopen-prune.sh) |
-| 872 | reopen refuses when the records are gone, and is in the help | [reopen-prune](scenarios/reopen-prune.sh) |
+| 794 | prune keeps live tasks | [prune](scenarios/prune.sh) |
+| 798 | prune is a dry run by default | [prune](scenarios/prune.sh) |
+| 799 | the dry run already shows cleanup refusing unpushed work | [prune](scenarios/prune.sh) |
+| 801 | prune cleans up a finished, pushed task | [prune](scenarios/prune.sh) |
+| 802 | prune refuses a finished task with unpushed work | [prune](scenarios/prune.sh) |
+| 803 | prune deletes a local branch whose work is on the remote | [prune](scenarios/prune.sh) |
+| 804 | prune keeps the remote branch without --remote | [prune](scenarios/prune.sh) |
+| 814 | prune keeps a research task that reported done without a report | [prune](scenarios/prune.sh) |
+| 815 | an open PR outranks the worker's done | [prune](scenarios/prune.sh) |
+| 819 | prune keeps a finished research task open by default and says how to close it | [prune](scenarios/prune.sh) |
+| 820 | prune usage names --include-research | [prune](scenarios/prune.sh) |
+| 824 | prune --include-research cleans up a finished research task | [prune](scenarios/prune.sh) |
+| 825 | a merged PR finishes a ship task | [prune](scenarios/prune.sh) |
+| 826 | --remote deletes branches that landed | [prune](scenarios/prune.sh) |
+| 827 | --older-than deletes old records here and on the host | [prune](scenarios/prune.sh) |
+| 828 | a ship with unpushed commits keeps its branch and record | [prune](scenarios/prune.sh) |
+| 829 | prune leaves unfinished tasks alone | [prune](scenarios/prune.sh) |
+| 836 | reopen refuses a task that is not closed | [reopen](scenarios/reopen.sh) |
+| 839 | reopen recreates a research task's worktree at the same path, from the base once its branch is gone | [reopen](scenarios/reopen.sh) |
+| 840 | reopen restores the record: open again, in its state from before | [reopen](scenarios/reopen.sh) |
+| 841 | reopen restarts the worker's session and keeps its report | [reopen](scenarios/reopen.sh) |
+| 844 | a reopened worker continues the same conversation | [reopen](scenarios/reopen.sh) |
+| 853 | reopen uses the task's branch when it is still here | [reopen](scenarios/reopen.sh) |
+| 856 | reopen takes the branch from the remote when the local one is gone | [reopen](scenarios/reopen.sh) |
+| 863 | reopen refuses when the Claude conversation is gone, looking where Claude keeps it | [reopen](scenarios/reopen.sh) |
+| 865 | reopen refuses when the Codex conversation is gone | [reopen](scenarios/reopen.sh) |
+| 868 | reopen refuses when the conversation never started | [reopen](scenarios/reopen.sh) |
+| 870 | reopen refuses when the task folder is gone | [reopen](scenarios/reopen.sh) |
+| 872 | reopen refuses when the records are gone, and is in the help | [reopen](scenarios/reopen.sh) |
 | 878 | clone= adds the worktree from the existing checkout | [doctor-home](scenarios/doctor-home.sh) |
 | 879 | the task records which checkout it came from | [doctor-home](scenarios/doctor-home.sh) |
 | 880 | project remove refuses while an unfinished task uses it | [doctor-home](scenarios/doctor-home.sh) |
