@@ -129,7 +129,7 @@ if command -v tmux >/dev/null 2>&1; then
   probe="$root/.doctor-$$"; s="minion-doctor-$$"
   tmux new-session -d -s "$s" -x 80 -y 10 "for c in $agents gh; do command -v \$c >/dev/null 2>&1 && echo \"\$c found\"; done > '$probe.tmp' 2>&1; gh auth status >/dev/null 2>&1 && echo 'gh-auth ok' >> '$probe.tmp'; mv '$probe.tmp' '$probe'" 2>/dev/null
   i=0; while [ ! -f "$probe" ] && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
-  tmux kill-session -t "$s" 2>/dev/null
+  tmux kill-session -t "=$s" 2>/dev/null
   if [ ! -f "$probe" ]; then say fail "could not run a command inside a tmux session"
   else
     bad=''

@@ -102,7 +102,7 @@ cmd_slack() {
 SLACK_HEALTH_STALE=${SLACK_HEALTH_STALE:-120}   # seconds without a check before "connected" is doubted
 slack_bridge_health() {
   local f="$STATE_DIR/slack.health" state checked lc ld t
-  if ! tmux has-session -t "$SLACK_SESSION" 2>/dev/null; then
+  if ! tmux has-session -t "$(tmux_session "$SLACK_SESSION")" 2>/dev/null; then
     printf 'warn\tthe Slack bridge is not running (minion up starts it)\n'; return
   fi
   [ -s "$f" ] || { printf 'warn\tthe Slack bridge has not reported its connection yet (see state/slack.log)\n'; return; }

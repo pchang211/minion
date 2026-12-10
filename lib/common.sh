@@ -10,6 +10,14 @@ LOCAL_HOST_ROOT="$MINION_HOME/host"
 SUP_SESSION=minion-supervisor
 WATCH_SESSION=minion-watch
 SLACK_SESSION=minion-slack
+
+# Exact tmux targets. A bare `-t name` matches by prefix when no session is named
+# exactly that, so `-t minion-t1` would hit minion-t1-x. `=name` matches only that
+# session; `=name:` is its active pane (send-keys, capture-pane). Scripts sent to
+# hosts can't call these: pass them the target built here.
+tmux_session() { printf '=%s\n' "$1"; }  # <session> -> target for has-session, kill-session, attach, list-clients
+tmux_pane() { printf '=%s:\n' "$1"; }    # <session> -> target for send-keys, capture-pane
+
 # Task states in which a worker still occupies a slot.
 LIVE_STATES_RE='^(starting|working|paused|needs-decision|blocked|pr|ready)$'
 

@@ -115,15 +115,31 @@ check "the summary is unchanged after a send" '[ "$("$M" status t1 | sed -n "s/^
 
 # access
 check "peek shows the worker screen" '"$M" peek t1 20 | grep -q "waiting for instructions"'
-check "attach opens a worker read-only" '"$M" attach t1 --print | grep -q "^tmux attach -r -t minion-t1"'
-check "attach --write opens it writable" '"$M" attach t1 --write --print | grep -q "^tmux attach -t minion-t1"'
-check "the supervisor always attaches writable" '"$M" attach supervisor --print | grep -q "^tmux attach -t minion-supervisor"'
+check "attach opens a worker read-only, by its exact name" '"$M" attach t1 --print | grep -q "^tmux attach -r -t=minion-t1$"'
+check "attach --write opens it writable" '"$M" attach t1 --write --print | grep -q "^tmux attach -t=minion-t1$"'
+check "the supervisor always attaches writable" '"$M" attach supervisor --print | grep -q "^tmux attach -t=minion-supervisor$"'
 check "tail of an interactive worker shows its screen" '"$M" tail t1 --no-follow | grep -q "waiting for instructions"'
 
 # guards
 check "merge refuses without approval" '! "$M" merge t1 2>/dev/null'
 check "done refuses unpushed work" '! "$M" done t1 2>/dev/null && [ -d "$MINION_HOME/host/worktrees/t1" ]'
 check "done --discard cleans up" '"$M" done t1 --discard >/dev/null && [ ! -d "$MINION_HOME/host/worktrees/t1" ] && ! tmux has-session -t minion-t1 2>/dev/null'
+
+# exact session names: tmux matches a bare -t by prefix, so px must never reach px-long's session
+"$M" spawn px-long --kind ship --project demo --task "Long" >/dev/null
+wait_for 15 'grep -q "\[px-long\] needs-decision" "$MINION_HOME/sup-received.log" 2>/dev/null'
+tmux send-keys -t =minion-px-long: -l "LONG-ONLY-MARK"
+"$M" spawn px --kind ship --project demo --task "Short" >/dev/null
+wait_for 15 'tmux has-session -t =minion-px 2>/dev/null'
+check "a task starts while another's id begins with it" 'tmux has-session -t =minion-px 2>/dev/null && tmux has-session -t =minion-px-long 2>/dev/null'
+wait_for 15 '"$M" peek px 20 2>/dev/null | grep -q "waiting for instructions"'
+check "peek shows that task's own screen" '"$M" peek px 20 | grep -q "waiting for instructions" && ! "$M" peek px 20 | grep -q LONG-ONLY-MARK && "$M" peek px-long 20 | grep -q LONG-ONLY-MARK'
+"$M" send px "short-answer" >/dev/null
+wait_for 15 'grep -q "done: answer was short-answer" "$MINION_HOME/host/tasks/px/status" 2>/dev/null'
+check "send reaches only that task" 'grep -q "done: answer was short-answer" "$MINION_HOME/host/tasks/px/status" && ! grep -q "answer was" "$MINION_HOME/host/tasks/px-long/status" && ! tmux capture-pane -p -t =minion-px-long: | grep -q "New instruction waiting"'
+check "done stops only that task's session" '"$M" done px --discard >/dev/null && ! tmux has-session -t =minion-px 2>/dev/null && tmux has-session -t =minion-px-long 2>/dev/null'
+check "peek of a stopped task does not show another's screen" '! "$M" peek px 20 2>/dev/null | grep -q LONG-ONLY-MARK'
+"$M" done px-long --discard >/dev/null
 
 # research task: report comes back
 "$M" spawn t2 --kind research --project demo --task "What is the answer?" >/dev/null
@@ -509,7 +525,7 @@ check "a message to a finished worker marks it working again" 'grep -qE "^h1 .* 
 wait_for 15 'grep -q "\[h1\] paused: turn ended without a status report" "$MINION_HOME/sup-received.log" 2>/dev/null'
 check "a turn that ends while still working is flagged" 'grep -q "\[h1\] paused: turn ended without a status report. Last reply: .*stopped without reporting" "$MINION_HOME/sup-received.log"'
 "$M" take h1 --print > "$T/take.out" 2>&1
-check "take switches to an interactive session" 'grep -q "tmux attach -t minion-h1" "$T/take.out" && "$M" peek h1 10 | grep -q "fake interactive session"'
+check "take switches to an interactive session" 'grep -q "tmux attach -t=minion-h1$" "$T/take.out" && "$M" peek h1 10 | grep -q "fake interactive session"'
 "$M" send h1 "green" > "$T/send.taken"; sleep 3
 check "messages wait while taken over" '[ -n "$(ls "$MINION_HOME/host/tasks/h1/inbox/"*.msg 2>/dev/null)" ]'
 check "send to a taken-over worker says it is queued and until when" 'grep -q "^queued for h1: it is taken over, so 1 message waits in its inbox until the user exits its session (/exit or Ctrl-D in the agent) or runs: minion release h1$" "$T/send.taken"'
@@ -523,7 +539,7 @@ check "a live take-over session counts as taken over whatever hl.turn says" '"$M
 echo interactive > "$H1T/hl.turn"
 check "the take-over session's status line says how to end it" 'tmux show-options -t minion-h1 status-right | grep -q "TAKEN OVER · end it: /exit or Ctrl-D (or minion release h1) · Ctrl-b d detaches, still taken over"'
 "$M" take h1 --print > "$T/retake.out" 2>&1
-check "take on a worker already taken over goes back in without asking again" 'grep -q "h1 is already taken over; reattaching" "$T/retake.out" && grep -q "Detaching (Ctrl-b d) does not end it" "$T/retake.out" && grep -q "tmux attach -t minion-h1" "$T/retake.out" && [ ! -e "$H1T/takeover" ]'
+check "take on a worker already taken over goes back in without asking again" 'grep -q "h1 is already taken over; reattaching" "$T/retake.out" && grep -q "Detaching (Ctrl-b d) does not end it" "$T/retake.out" && grep -q "tmux attach -t=minion-h1$" "$T/retake.out" && [ ! -e "$H1T/takeover" ]'
 tmux send-keys -t minion-h1 Enter
 wait_for 15 'grep -q "\[h1\] done: answer was green" "$MINION_HOME/sup-received.log" 2>/dev/null'
 check "handing back delivers the waiting messages" 'grep -q "\[h1\] done: answer was green" "$MINION_HOME/sup-received.log"'
