@@ -61,7 +61,20 @@ check "the web page has Close worker, confirmed, and Discard and close, which ne
 spawn_headless h1 --task "Stream a transcript"
 "$M" send h1 followed >/dev/null
 wait_for 15 'idle h1 done'
-curl -s -N --max-time 4 -b "$T/jar" "$W/api/task/h1/stream" > "$T/sse" 2>/dev/null
+# The endpoint stays open for new events. Stop when the expected turn arrives.
+python3 -IB - "$URL" "$W/api/task/h1/stream" > "$T/sse" <<'PY_SSE'
+from http.cookiejar import CookieJar
+import sys
+from urllib.request import build_opener, HTTPCookieProcessor
+
+opener = build_opener(HTTPCookieProcessor(CookieJar()))
+opener.open(sys.argv[1], timeout=12).close()
+with opener.open(sys.argv[2], timeout=12) as stream:
+    for line in stream:
+        sys.stdout.buffer.write(line)
+        if line.startswith(b"data: ") and b"followed" in line:
+            break
+PY_SSE
 check "the web page streams the transcript" 'grep -q "^data: {\"k\":\"turn\"" "$T/sse" && grep -q "followed" "$T/sse"'
 check "the transcript stream needs the sign-in cookie" '[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "$W/api/task/h1/stream")" = 401 ]'
 check "the page can skip the screen" 'curl -s -b "$T/jar" "$W/api/task/h1?screen=0" | jq -e "has(\"screen\") | not" >/dev/null'

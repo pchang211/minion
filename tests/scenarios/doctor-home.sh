@@ -37,7 +37,10 @@ git clone -q "$T/origin.git" "$T/mycheckout"
 check "clone= adds the worktree from the existing checkout" '[ "$(git -C "$MINION_HOME/host/worktrees/c1" rev-parse --path-format=absolute --git-common-dir)" = "$(cd "$T/mycheckout" && pwd -P)/.git" ] && [ ! -e "$MINION_HOME/host/projects/mine" ]'
 check "the task records which checkout it came from" 'grep -q "^clone=$(cd "$T/mycheckout" && pwd -P)$" "$MINION_HOME/tasks/c1/meta"'
 check "project remove refuses while an unfinished task uses it" '"$M" project remove mine 2>&1 | grep -q "tasks still on project mine: c1"'
-wait_for 15 'idle c1 needs-decision'   # a first turn still running when it is closed can set its state again afterwards
+# This scenario has no watcher, so wait for the runner's own completion signal.
+if ! wait_for 15 'turn_finished c1 1'; then
+  fail "the worker using an existing checkout completed its first turn"
+fi
 "$M" done c1 --discard >/dev/null
 check "a project can be removed and re-added once its tasks are done" '"$M" project remove mine >/dev/null && "$M" project add mine "file://$T/origin.git" >/dev/null && "$M" projects | grep -q "^mine file://$T/origin.git - -$"'
 check "cleanup removes the worktree from the existing checkout" '! git -C "$T/mycheckout" worktree list | grep -q worktrees/c1'

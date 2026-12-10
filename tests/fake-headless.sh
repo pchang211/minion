@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
 # Fake headless agent for tests. The runner calls it once per turn:
 #   MINION_TURN=first|next bash fake-headless.sh "<prompt>"   or   bash fake-headless.sh --take
-if [ "$1" = --take ]; then echo "fake interactive session; press Enter to hand back"; read -r _; exit 0; fi
-prompt=$1; tdir=$MINION_TASK_DIR
+tdir=$MINION_TASK_DIR
+if [ "$1" = --take ]; then
+  echo "fake interactive session; press Enter to hand back"
+  while IFS= read -r input; do
+    [ "$input" = test-takeover-probe ] || break
+    touch "$tdir/fake-takeover-probe"
+  done
+  exit 0
+fi
+prompt=$1
+turn=$(cat "$tdir/hl.turns")
+trap 'touch "$tdir/fake-finished-$turn"' EXIT
 report() { echo "$(date +%s) $1" >> "$tdir/status"; }
 echo "{\"turn\":\"$MINION_TURN\"}"
 if [ "$MINION_TURN" = first ]; then
@@ -18,7 +28,7 @@ case "$prompt" in *restarted*) report "working: resumed after restart"; report "
 msg=$(printf '%s\n' "$prompt" | sed -n '/^--- message/{n;p;}' | head -n 1)
 case "$msg" in
   silent) report "working: thinking"; echo "{\"said\":\"I stopped without reporting\"}" ;;
-  sleep) report "working: sleeping"; sleep 30; report "done: slept" ;;
+  sleep) report "working: sleeping"; touch "$tdir/fake-sleeping-$turn"; sleep 30; report "done: slept" ;;
   push) git push -q -u origin HEAD 2>/dev/null; report "done: pushed" ;;
   report) printf 'Answer: 42\n' > "$tdir/report.md"; report "done: wrote report" ;;
   *) report "done: answer was $msg" ;;

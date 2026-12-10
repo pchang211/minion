@@ -8,14 +8,16 @@ spawn_headless h1 --task "Edit a worktree"
 
 # minion edit: hold a headless worker, a shell in its worktree, the changes sent as steering
 H1D="$MINION_HOME/host/tasks/h1"; H1W="$MINION_HOME/host/worktrees/h1"
-wait_for 10 '[ "$(cat "$H1D/hl.turn" 2>/dev/null)" = idle ]'
+wait_for 10 'turn_finished h1 1'
 printf 'one\ntwo\n' > "$H1W/notes.txt"; git -C "$H1W" add notes.txt; git -C "$H1W" commit -q -m "worker's notes"
+tmux wait-for -L smoke-edit
 cat > "$T/editshell" <<EOF
 #!/bin/sh
 # A fake login shell: edits one file, adds one, then waits for the test to let it exit.
 printf '%s %s %s\n' "\$PWD" "\$MINION_EDIT" "\$1" > "$T/edit.shell"
 printf 'one\nTWO\n' > notes.txt; echo "brand new" > new.txt
-i=0; while [ ! -f "$T/edit.go" ] && [ \$i -lt 120 ]; do sleep 0.25; i=\$((i + 1)); done
+env -u TMUX tmux wait-for -L smoke-edit
+env -u TMUX tmux wait-for -U smoke-edit
 exit 3
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$T/noshell"
@@ -26,9 +28,14 @@ tmux new-session -d -s edit1 -x 150 -y 40 "env MINION_HOME=$(printf %q "$MINION_
 wait_for 15 '[ -f "$T/edit.shell" ]'
 check "edit opens the shell in the worktree, as a login shell, with MINION_EDIT" '[ "$(cat "$T/edit.shell")" = "$(cd "$H1W" && pwd -P) h1 -l" ] || [ "$(cat "$T/edit.shell")" = "$H1W h1 -l" ]'
 check "edit holds the worker while the shell runs" '[ -f "$H1D/editing" ] && [ "$(cat "$H1D/hl.turn")" = editing ] && tmux capture-pane -p -t edit1 | grep -q "h1 is on hold. Exit the shell"'
-"$M" send h1 "during edit" >/dev/null; sleep 3
-check "messages wait while the worker is held" '[ -n "$(ls "$H1D/inbox/"*.msg 2>/dev/null)" ] && [ "$(cat "$H1D/hl.turn")" = editing ]'
-touch "$T/edit.go"
+# An editing runner writes hl.turn once per pass. Observe another pass after
+# queuing the message, and check that the runner has not started a second turn.
+"$M" send h1 "during edit" >/dev/null
+turn_mtime() { python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$H1D/hl.turn"; }
+edited_at=$(turn_mtime)
+wait_for 8 '[ "$(turn_mtime)" != "$edited_at" ]'
+check "messages wait while the worker is held" '[ "$(turn_mtime)" != "$edited_at" ] && [ -n "$(ls "$H1D/inbox/"*.msg 2>/dev/null)" ] && [ "$(cat "$H1D/hl.turn")" = editing ] && [ "$(cat "$H1D/hl.turns")" = 1 ]'
+tmux wait-for -U smoke-edit
 wait_for 15 'tmux capture-pane -p -t edit1 | grep -q "Note for h1 (optional, Enter to skip):"'
 check "edit says it is checking, then sending, the changes as soon as the shell closes" 'tmux capture-pane -p -t edit1 | grep -A1 "^Checking h1.s worktree for changes…$" | grep -q "^Sending edit changes to h1…$"'
 check "edit shows the stat before asking for a note" 'tmux capture-pane -p -t edit1 | grep -q "2 files changed, 2 insertions(+), 1 deletion(-)"'
@@ -36,7 +43,7 @@ tmux send-keys -t edit1 "keep the new file" Enter
 wait_for 15 'tmux capture-pane -p -t edit1 | grep -q "EDIT-EXIT=0"'
 tmux capture-pane -p -J -S -300 -t edit1 > "$T/edit.screen"
 check "edit shows the message it sends, framed, with the note and the diff, then that it was sent" 'grep -q "^── Message to h1 ──" "$T/edit.screen" && grep -q "^── End of message ──" "$T/edit.screen" && sed -n "/^── Message to h1/,/^── End of message/p" "$T/edit.screen" > "$T/edit.shown" && grep -q "^Note from the user: keep the new file$" "$T/edit.shown" && grep -q "^+TWO$" "$T/edit.shown" && grep -q "^Diff (base tree" "$T/edit.shown" && [ "$(sed -n "/^── End of message/,\$p" "$T/edit.screen" | grep -c "^Sent to h1; it gets this as its next turn.$")" = 1 ]'
-wait_for 15 '[ -z "$(ls "$H1D/inbox/"*.msg 2>/dev/null)" ] && [ "$(cat "$H1D/hl.turn")" = idle ]'
+wait_for 15 'turn_finished h1 2'
 EM=$(grep -l "minion edit" "$H1D/inbox/handled/"*.msg 2>/dev/null | head -n 1)
 check "edit sends one message with the note, the stat and the diff of both files" '[ -n "$EM" ] && [ "$(grep -l "minion edit" "$H1D/inbox/handled/"*.msg | wc -l | tr -d " ")" = 1 ] && grep -q "^Note from the user: keep the new file$" "$EM" && grep -q "2 files changed" "$EM" && grep -q "^+TWO$" "$EM" && grep -q "^+brand new$" "$EM" && grep -q "^Diff (base tree [0-9a-f]*, after tree [0-9a-f]*):$" "$EM"'
 check "edit ends the hold and leaves no temporary files" '[ ! -e "$H1D/editing" ] && [ ! -e "$H1D/edit.base" ] && [ ! -e "$H1D/edit.index" ] && [ "$(cat "$H1D/hl.turn")" = idle ]'
@@ -61,7 +68,7 @@ BM=$(ls "$H1D/inbox/"*.msg "$H1D/inbox/handled/"*.msg 2>/dev/null | xargs grep -
 check "edit picks up a hold whose minion edit is gone" 'grep -q "picking up your earlier edit of h1" "$T/edit.big" && [ ! -e "$H1D/editing" ]'
 check "a diff over 40 KB sends the stat and how to see the diff" 'grep -q "big.txt" "$BM" && grep -q "^The full diff is over 40 KB; see it in your worktree with: git diff [0-9a-f]* [0-9a-f]*$" "$BM" && ! grep -q "^Diff (base tree" "$BM"'
 check "the big edit shows its message too, the 40 KB line instead of the diff" 'grep -q "^── Message to h1 ──" "$T/edit.big" && grep -q "^The full diff is over 40 KB" "$T/edit.big" && grep -q "^Sent to h1; it gets this as its next turn.$" "$T/edit.big"'
-wait_for 15 '[ -z "$(ls "$H1D/inbox/"*.msg 2>/dev/null)" ] && [ "$(cat "$H1D/hl.turn")" = idle ]'
+wait_for 15 'turn_finished h1 3'
 # A delivery that fails (the inbox can't be written) says so after the message, and still ends the hold
 printf '#!/bin/sh\necho lost > lost.txt; chmod 555 "%s"\n' "$H1D/inbox" > "$T/failshell"; chmod +x "$T/failshell"
 SHELL="$T/failshell" "$M" edit h1 < /dev/null > "$T/edit.fail" 2>&1; echo "rc=$?" >> "$T/edit.fail"

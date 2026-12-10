@@ -11,6 +11,7 @@ check "tui needs a terminal" '"$M" tui > "$T/tui.out" 2>&1 </dev/null; [ $? != 0
 tmux new-session -d -s tuitest -x 120 -y 30 "$(printf '%q ' "$M") tui"
 wait_for 10 'tmux capture-pane -p -t tuitest 2>/dev/null | grep -q "^minion · .* task(s), "'
 check "tui lists the supervisor and tasks, local ones with 💻 and their kind's badge" 'tmux capture-pane -p -t tuitest | grep -q "^ supervisor" && tmux capture-pane -p -t tuitest | grep -qE "^ (💻 🚢 |L  sh )t5 "'
+wait_for 10 'tmux capture-pane -p -t tuitest | grep -q "SUPERVISOR_AGENT)"'
 tmux capture-pane -p -t tuitest > "$T/tui.screen"
 check "tui shows the supervisor's agent and model" 'grep -q "│ Agent: script:" "$T/tui.screen" && grep -q "SUPERVISOR_AGENT)" "$T/tui.screen" && grep -q "agent default" "$T/tui.screen"'
 check "tui emoji keep the columns straight" 'python3 -I "$ROOT/tests/columns.py" "$T/tui.screen" │ 34'
@@ -43,13 +44,11 @@ PY
 tmux new-session -d -s tuiwide -x 90 -y 30 "MINION_TUI_TIMING=$(printf '%q' "$T/wide/timing.log") MINION_HOME=$(printf '%q' "$T/wide/home") MINION_BIN=$(printf '%q' "$T/wide/minion") python3 -I $(printf '%q' "$ROOT/tui/tui.py")"
 wait_for 10 'tmux capture-pane -p -t tuiwide 2>/dev/null | grep -q "^minion · .* task(s), "'
 tmux send-keys -t tuiwide Down
-wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "│ Summary: "'
-sleep 0.5
+wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "paused: I 🔬 looked"'
 tmux capture-pane -p -t tuiwide > "$T/tui-wide.screen"
 check "tui wraps long lines with wide characters inside the detail pane" 'python3 -I "$ROOT/tests/columns.py" "$T/tui-wide.screen" │ 34 && [ "$(sed -n "2,29p" "$T/tui-wide.screen" | grep -vc "│")" = 0 ] && grep -q "│ Summary:  日本語" "$T/tui-wide.screen" && grep -q "paused: I 🔬 looked" "$T/tui-wide.screen"'
 tmux send-keys -t tuiwide Down
-wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "TAKEN OVER · 3 messages waiting"'
-sleep 0.5
+wait_for 10 'tmux capture-pane -p -t tuiwide | grep -q "│  TAKEN OVER · 3 messages waiting"'
 tmux capture-pane -p -t tuiwide > "$T/tui-take.screen"
 check "tui marks a taken-over task in its row (over a long id) and its detail, with the waiting count; an edit hold more quietly" 'grep -qE "^ .* taken-ove TAKEN \+3 paused +│" "$T/tui-take.screen" && grep -q "│  TAKEN OVER · 3 messages waiting" "$T/tui-take.screen" && grep -qE "^ .* w3 +edit working +│" "$T/tui-take.screen" && ! grep -q "(taken)" "$T/tui-take.screen" && python3 -I "$ROOT/tests/columns.py" "$T/tui-take.screen" │ 34'
 check "tui MINION_TUI_TIMING logs the first paint, each minion call and when tasks show" 'grep -q "ms first paint$" "$T/wide/timing.log" && grep -q "ms minion status --json (exit 0)$" "$T/wide/timing.log" && grep -qE "ms refresh \(cached\): 2 minion calls, [0-9]+ task\(s\)$" "$T/wide/timing.log" && grep -qE "ms tasks shown: [0-9]+ task\(s\)$" "$T/wide/timing.log"'
@@ -76,10 +75,10 @@ wait_for 10 'grep -q "^tui: steer from the tui$" "$MINION_HOME/sup-received.log"
 check "tui m sends to the supervisor, tagged tui:, without the comments" 'grep -q "^tui: steer from the tui$" "$MINION_HOME/sup-received.log" && ! grep -q "^# Message to supervisor" "$MINION_HOME/sup-received.log"'
 wait_for 5 'tmux capture-pane -p -t tuimsg | grep -q "sent to supervisor"'
 check "tui m shows the answer and deletes the 0600 temp file" 'tmux capture-pane -p -t tuimsg | grep -q "sent to supervisor" && [ -s "$T/editor.perm" ] && [ ! -e "$(cat "$T/editor.perm")" ]'
-touch "$T/editor.fail"; N=$(grep -c "^tui:" "$MINION_HOME/sup-received.log")
+touch "$T/editor.fail"; N=$(grep -c "supervisor <- tui:" "$MINION_HOME/state/minion.log")
 tmux send-keys -t tuimsg m
 wait_for 5 'tmux capture-pane -p -t tuimsg | grep -q "cancelled"'
-check "tui m cancels when the editor fails" 'tmux capture-pane -p -t tuimsg | grep -q "cancelled" && sleep 1 && [ "$(grep -c "^tui:" "$MINION_HOME/sup-received.log")" = "$N" ]'
+check "tui m cancels when the editor fails" 'tmux capture-pane -p -t tuimsg | grep -q "cancelled" && [ "$(grep -c "supervisor <- tui:" "$MINION_HOME/state/minion.log")" = "$N" ]'
 tmux send-keys -t tuimsg q
 wait_for 10 '! tmux has-session -t tuimsg 2>/dev/null'
 
@@ -96,7 +95,7 @@ tmux send-keys -t tuiclose x
 wait_for 5 'tmux capture-pane -p -t tuiclose | grep -q "Close t5? This stops the worker and removes its worktree. \[y/N\]"'
 check "tui x asks before closing" 'tmux capture-pane -p -t tuiclose | grep -q "Close t5? This stops the worker and removes its worktree. \[y/N\]"'
 tmux send-keys -t tuiclose n
-sleep 1
+wait_for 5 '! tmux capture-pane -p -t tuiclose | grep -q "Close t5?"'
 check "tui any other key cancels the close" '! tmux capture-pane -p -t tuiclose | grep -q "Close t5?" && [ -d "$MINION_HOME/host/worktrees/t5" ]'
 tmux send-keys -t tuiclose x; wait_for 5 'tmux capture-pane -p -t tuiclose | grep -q "Close t5?"'; tmux send-keys -t tuiclose y
 wait_for 15 'tmux capture-pane -p -t tuiclose | grep -q "Not closed: .*type t5 and press Enter"'
