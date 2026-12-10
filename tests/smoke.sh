@@ -855,6 +855,10 @@ check "reopen uses the task's branch when it is still here" 'grep -q "reopened r
 "$M" reopen ro2 > "$T/reopen.3" 2>&1
 check "reopen takes the branch from the remote when the local one is gone" 'grep -q "reopened ro2: worktree from its branch minion/ro2 from the remote" "$T/reopen.3" && [ "$(git -C "$MINION_HOME/host/worktrees/ro2" rev-parse HEAD)" = "$H2" ]'
 "$M" done ro2 >/dev/null
+# The watcher may still be finishing a poll of the reopened worker, rewriting its record:
+# wait until the record stops changing, so the edits below are not lost.
+meta_quiet() { local a; a=$(cksum < "$MINION_HOME/tasks/$1/meta"); sleep 1.5; [ "$(cksum < "$MINION_HOME/tasks/$1/meta")" = "$a" ]; }
+wait_for 10 'meta_quiet ro2'
 mkdir -p "$T/fh"; echo "agent=claude" >> "$MINION_HOME/tasks/ro2/meta"
 check "reopen refuses when the Claude conversation is gone, looking where Claude keeps it" 'HOME=$T/fh "$M" reopen ro2 2>&1 | grep -q "cannot reopen ro2: its Claude conversation $T/fh/.claude/projects/$(sed -n "s/^worktree=//p" "$MINION_HOME/tasks/ro2/meta" | sed "s/[^a-zA-Z0-9]/-/g")/.*\.jsonl is gone" && [ ! -e "$MINION_HOME/host/worktrees/ro2" ]'
 echo "agent=codex" >> "$MINION_HOME/tasks/ro2/meta"
