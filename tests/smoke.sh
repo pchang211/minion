@@ -823,6 +823,20 @@ check "doctor reports an unreachable host" '[ $rc = 1 ] && grep -q "FAIL  cannot
 check "doctor reports an unknown host" 'grep -q "FAIL  no host nosuch" "$T/doctor.3"'
 check "minion-doctor.sh runs the same checks" 'PATH="$T/cbin:$PATH" "$ROOT/bin/minion-doctor.sh" local | grep -q "host local is ready"'
 
+# Arguments to a Coder host arrive unchanged when its login shell is zsh, which
+# expands a bare word starting with = (exact tmux targets like =minion-x).
+if command -v zsh >/dev/null; then
+  mkdir -p "$T/zbin"
+  printf '#!/bin/sh\nshift 3\nexec zsh -c "$*"\n' > "$T/zbin/coder"; chmod +x "$T/zbin/coder"
+  ZARGS=$(PATH="$T/zbin:$PATH" MINION_ROOT="$ROOT" bash -c '. "$MINION_ROOT/lib/common.sh"; . "$MINION_ROOT/lib/host.sh"
+    host_run ws1 "=minion-x" "=minion-x:" "two words" "it'"'"'s" "" <<'"'EOF'"'
+printf "<%s>" "$@"
+EOF' 2>&1)
+  check "host_run passes args literally through a zsh login shell on a Coder host" '[ "$ZARGS" = "<=minion-x><=minion-x:><two words><it'"'"'s><>" ]'
+else
+  pass "host_run passes args literally through a zsh login shell on a Coder host (skipped: no zsh)"
+fi
+
 # A stand-in gh: `gh pr view <url>` serves $T/pr-<number>.json (else $T/pr.json),
 # applying -q like gh does; `gh pr merge` records the url in $T/merged.
 mkdir -p "$T/ghbin"

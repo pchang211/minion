@@ -107,3 +107,7 @@ conf_lookup() {  # <file> <name> -> prints the rest of the line
 }
 
 shq() { printf '%q' "$1"; }
+# Quote one word for a remote command line (coder ssh): single quotes, passed
+# literally by any POSIX shell or zsh. shq is not enough there: it leaves a leading
+# = bare, and zsh (a common login shell) expands =word to a command's path.
+rq() { local q="'\\''"; printf "'%s'" "${1//\'/$q}"; }

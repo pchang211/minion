@@ -95,11 +95,11 @@ start_worker_session() {  # <id> <fresh|auto>
     host_write "$(meta_get "$id" host)" "$tdir/runner.sh" < "$MINION_ROOT/lib/host-runner.sh" || return 1
     host_write "$(meta_get "$id" host)" "$tdir/render.sh" < "$MINION_ROOT/lib/render.sh" || return 1
     agent_headless_env "$agent" "$uuid" "$model" "$fresh_p" "$tdir/brief.md" | host_write "$(meta_get "$id" host)" "$tdir/runner.env" || return 1
-    cmd="bash $(shq "$tdir/runner.sh") $(shq "$tdir"); printf '\\n[minion] runner exited. Restart it: minion resume %s\\n' $id; exec bash -l"
+    cmd="bash $(rq "$tdir/runner.sh") $(rq "$tdir"); printf '\\n[minion] runner exited. Restart it: minion resume %s\\n' $id; exec bash -l"
   else
     local AGENT_BRIEF_FILE="$tdir/brief.md"   # standing instructions for an interactive worker too
     cmd=$(agent_start_cmd "$mode" "$agent" "$uuid" "$model" "$fresh_p" "$resume_p")
-    cmd="$cmd; printf '\\n[minion] agent exited. To resume: %s\\n' $(shq "$(agent_resume_cmd "$agent" "$uuid" "$model")"); exec bash -l"
+    cmd="$cmd; printf '\\n[minion] agent exited. To resume: %s\\n' $(rq "$(agent_resume_cmd "$agent" "$uuid" "$model")"); exec bash -l"
   fi
   agent_trust "$(meta_get "$id" host)" "$agent" "$wt"
   host_run "$(meta_get "$id" host)" "minion-$id" "$wt" "$tdir" "$cmd" "$(tmux_session "minion-$id")" <<'EOF'
