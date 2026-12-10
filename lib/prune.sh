@@ -97,6 +97,12 @@ EOF
   turn=$(printf '%s\n' "$probe" | sed -n 's/^TURN //p')
   report=$(printf '%s\n' "$probe" | sed -n 's/^REPORT //p')
   [ -s "$TASKS_DIR/$id/report.md" ] && report=1
+  check_finished_evidence "$kind" "$state" "$turn" "$report"
+}
+
+# Refine an initially finished task's verdict after reading the host and cache.
+check_finished_evidence() {  # <kind> <state> <turn> <has report 0|1>
+  local kind=$1 state=$2 turn=$3 report=$4
   if [ "$turn" = running ] || [ "$turn" = interactive ]; then
     VERDICT=keep REASON="$REASON, but a turn is still running"
   elif [ "$turn" = editing ]; then

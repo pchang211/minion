@@ -226,7 +226,8 @@ The workspace you came from becomes a Coder host again, and the workers running 
 ## Tests
 
 ```bash
-tests/run.sh                           # all scenarios in parallel
+tests/run.sh                           # unit tests, then all scenarios in parallel
+tests/run.sh --unit                    # pure rules and formatting, no workers
 tests/run.sh --list                    # available scenarios
 tests/run.sh review                    # one scenario on its own
 tests/run.sh --filter '^(ship|web)$'   # match scenario names with an extended regex

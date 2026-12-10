@@ -108,13 +108,18 @@ record_pr() {  # <id> <report text>
   fi
 }
 
+parse_status_line() {  # <line> -> STATUS_STATE and STATUS_MESSAGE, or return 1
+  local rest=${1#* }                 # drop epoch
+  case "$rest" in *:*) ;; *) return 1 ;; esac
+  STATUS_STATE=$(printf '%s' "${rest%%:*}" | tr -d ' ')
+  STATUS_MESSAGE=${rest#*: }
+  case "$STATUS_STATE" in working|paused|needs-decision|blocked|pr|ready|done|failed) ;; *) STATUS_STATE=note ;; esac
+}
+
 handle_status_line() {  # <id> <line>
-  local id=$1 line=$2 rest st msg url
-  rest=${line#* }                    # drop epoch
-  case "$rest" in *:*) ;; *) return 0 ;; esac
-  st=${rest%%:*}; msg=${rest#*: }
-  st=$(printf '%s' "$st" | tr -d ' ')
-  case "$st" in working|paused|needs-decision|blocked|pr|ready|done|failed) ;; *) st=note ;; esac
+  local id=$1 st msg STATUS_STATE STATUS_MESSAGE
+  parse_status_line "$2" || return 0
+  st=$STATUS_STATE; msg=$STATUS_MESSAGE
   [ "$st" = note ] || meta_set "$id" state "$st"
   # A ship's PRs are recorded only from its own `pr:` / `ready:` reports, so a PR
   # mentioned in passing (e.g. "blocked: waiting for #123") is never mistaken for one.
@@ -203,7 +208,11 @@ EOF
 #   state draft mergeable failing(sorted names, comma-joined) pending(0/1)
 #   review comments reviews head head-branch base-branch ready(0/1) summary
 pr_summary() {  # <url>
-  gh pr view "$1" --json state,isDraft,mergeable,reviewDecision,headRefOid,headRefName,baseRefName,statusCheckRollup,comments,reviews 2>/dev/null | jq -r '
+  gh pr view "$1" --json state,isDraft,mergeable,reviewDecision,headRefOid,headRefName,baseRefName,statusCheckRollup,comments,reviews 2>/dev/null | format_pr_summary
+}
+
+format_pr_summary() {  # GitHub PR JSON on stdin
+  jq -r '
     def concl: (.conclusion // .state // "") | ascii_upcase;
     def done_: (.status // "COMPLETED") == "COMPLETED" and ((.state // "X") | ascii_upcase) != "PENDING" and ((.state // "X") | ascii_upcase) != "EXPECTED";
     def nz: if . == "" or . == null then "-" else . end;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 DIR=$(cd "$(dirname "$0")" && pwd)
-usage() { printf '%s\n' "usage: tests/run.sh [scenario | --filter REGEX | --list]"; }
+usage() { printf '%s\n' "usage: tests/run.sh [scenario | --filter REGEX | --unit | --list]"; }
 case "${1:-}" in
   --help|-h) usage; exit 0 ;;
   --list)
@@ -10,6 +10,8 @@ case "${1:-}" in
 esac
 
 filter=
+unit_only=0
+[ "${1:-}" != --unit ] || unit_only=1
 case "$#" in
   0|1) ;;
   2) if [ "$1" = --filter ] && [ -n "$2" ]; then filter=$2; else usage >&2; exit 2; fi ;;
@@ -25,7 +27,7 @@ for file in "$DIR"/scenarios/*.sh; do
   fi
   scenarios+=("$name")
 done
-if [ "${scenarios[0]:-}" = "" ]; then
+if [ "$unit_only" = 0 ] && [ "${scenarios[0]:-}" = "" ]; then
   printf 'No matching scenarios. Run tests/run.sh --list to see available names.\n' >&2
   exit 2
 fi
@@ -54,6 +56,18 @@ fi
 
 unset TMUX
 export SMOKE_RUNNER=1
+echo "--- unit ---"
+if [ -n "${SMOKE_TIMING:-}" ]; then unit_start=$(now_ms); fi
+if ! MINION_HOME="$logs/unit-home" bash "$DIR/unit/rules.sh" ||
+   ! MINION_HOME="$logs/unit-home" python3 -IB "$DIR/unit/ui.py"; then
+  echo "unit tests failed"
+  exit 1
+fi
+if [ -n "${SMOKE_TIMING:-}" ]; then
+  printf 'unit total: %sms awake\n' "$(( $(now_ms) - unit_start ))"
+fi
+if [ "$unit_only" = 1 ]; then echo "all passed"; exit 0; fi
+
 for name in "${scenarios[@]}"; do
   bash "$DIR/scenarios/$name.sh" > "$logs/$name" 2>&1 &
   pids+=("$!")

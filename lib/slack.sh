@@ -386,6 +386,18 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 # Is <text> a review's answer (post: <numbers> | post: none)?
 is_post_answer() { case "$(lower "$1" | sed 's/^[[:space:]]*//')" in post:*) return 0 ;; esac; return 1; }
 
+# The order matters: an old card is stale even when the current question has
+# an answer, and a duplicate still gets the original answer after the state moves on.
+decide_guard() {  # <id> <requested seq> <current seq> <previous answer> <state>
+  local id=$1 seq=$2 cur=$3 prev=$4 state=$5
+  [ -z "$seq" ] || [ "$seq" = "$cur" ] || die "that question is out of date: $id has asked a newer one since"
+  if [ -n "$prev" ]; then
+    printf 'already answered from %s at %s: %s\n' "${prev%%|*}" "$(printf '%s' "$prev" | cut -d'|' -f3)" "$(printf '%s' "$prev" | cut -d'|' -f4-)" >&2
+    return 3
+  fi
+  [ "$state" = needs-decision ] || die "$id is not waiting for a decision (it is $state)"
+}
+
 # A review's answer to its needs-decision, from wherever the user gave it (a DM
 # button or reply, an @mention in the shared thread, the supervisor's chat, the
 # web page). The first answer to each question (dm_seq, counted by the watcher)
@@ -417,13 +429,8 @@ cmd_decide() {  # <id> <answer> --from <where> [--seq <n>] [--words <text>]
   # shellcheck disable=SC2064   # expanded now: $lock is local, gone by the time the shell exits
   trap "rmdir $(shq "$lock") 2>/dev/null" EXIT
   cur=$(meta_get "$id" dm_seq); cur=${cur:-0}
-  [ -z "$seq" ] || [ "$seq" = "$cur" ] || die "that question is out of date: $id has asked a newer one since"
   prev=$(meta_get "$id" "decided_$cur")
-  if [ -n "$prev" ]; then
-    printf 'already answered from %s at %s: %s\n' "${prev%%|*}" "$(printf '%s' "$prev" | cut -d'|' -f3)" "$(printf '%s' "$prev" | cut -d'|' -f4-)" >&2
-    exit 3
-  fi
-  [ "$(meta_get "$id" state)" = needs-decision ] || die "$id is not waiting for a decision (it is $(meta_get "$id" state))"
+  decide_guard "$id" "$seq" "$cur" "$prev" "$(meta_get "$id" state)" || exit "$?"
   meta_set "$id" "decided_$cur" "$from|$(now)|$(date +%H:%M)|$answer"
   msg="$answer (user via $from)"
   [ -n "$words" ] && [ "$words" != "$answer" ] && msg="$answer (user via $from: '$words')"

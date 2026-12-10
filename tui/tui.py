@@ -98,7 +98,7 @@ def run(*args, timeout=30):
     return p.returncode, p.stdout, p.stderr
 
 
-# ---- pure helpers (tested by tests/smoke.sh without a terminal) ----
+# ---- pure helpers (tested by tests/unit/ui.py without a terminal) ----
 
 def clean(text):
     """Untrusted text as plain text: tabs stay, other control characters become '?'."""

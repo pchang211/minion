@@ -74,6 +74,38 @@ MINION_FROM=web "$M" send rda "post: none" > "$T/rd.out" 2>&1; rc=$?
 check "... while the new question takes a new answer, from the web page too" '[ $rc = 0 ] && grep -rqx "post: none (user via web)" "$T/rdtask/rda/inbox/" && [ "$(ls "$T/rdtask/rda/inbox/" | grep -c msg)" = 3 ]'
 check "minion decide refuses other kinds, tasks not asking, and answers that are not post:" '! "$M" decide rd5 "post: 1" --from cli 2>/dev/null && ! "$M" decide rd2 "post: 1" --from cli 2>/dev/null && ! "$M" decide rda "yes" --from cli 2>/dev/null && ! "$M" decide rda "post: 1" 2>/dev/null'
 check "the supervisor contract relays reviews in chat even when the DM went out, and answers with minion decide" 'A=$MINION_HOME/supervisor/AGENTS.md; grep -q "^## Review DMs" "$A" && grep -q "even when the DM went out" "$A" && grep -q "minion decide <id> \"post: 2,5\" --from supervisor" "$A" && grep -q "decided from <where>" "$A" && ! grep -q "minion send <id> \"post:" "$A" && grep -q -- "--requester <@user>" "$A"'
+# A chat answer and a button answer contend for the same on-disk lock. Hold
+# it until both CLI processes have attempted to acquire it, then release it.
+RDMETA race
+LIB handle_status_line race "11 $RDQ"
+race_lock="$MINION_HOME/tasks/race/decide.lock"
+mkdir -p "$T/race-bin" "$race_lock"
+cat > "$T/race-bin/mkdir" <<'EOF'
+#!/bin/bash
+case "${1:-}" in */race/decide.lock) touch "$TEST_DECIDE_GATE/$TEST_DECIDE_FROM" ;; esac
+exec /bin/mkdir "$@"
+EOF
+chmod +x "$T/race-bin/mkdir"
+
+race_decide() {
+  local from=$1 answer=$2 rc=0
+  PATH="$T/race-bin:$PATH" TEST_DECIDE_GATE="$T" TEST_DECIDE_FROM="$from" \
+    "$M" decide race "$answer" --from "$from" --seq 1 > "$T/race-$from.out" 2>&1 || rc=$?
+  echo "$rc" > "$T/race-$from.rc"
+}
+race_decide slack-dm 'post: 1' & button=$!
+race_decide supervisor 'post: none' & chat=$!
+wait_for 4 '[ -e "$T/slack-dm" ] && [ -e "$T/supervisor" ]'
+check "two decision channels really contend for the same question" \
+  '[ -e "$T/slack-dm" ] && [ -e "$T/supervisor" ] && [ ! -e "$T/race-slack-dm.rc" ] && [ ! -e "$T/race-supervisor.rc" ]'
+rmdir "$race_lock"
+wait "$button" "$chat"
+check "only one of two simultaneous decisions is recorded and sent" \
+  '[ "$(sort "$T/race-slack-dm.rc" "$T/race-supervisor.rc" | paste -sd " " -)" = "0 3" ] &&
+   grep -q "^already answered from " "$T/race-slack-dm.out" "$T/race-supervisor.out" &&
+   [ "$(find "$T/rdtask/race/inbox" -name "*.msg" | wc -l | tr -d " ")" = 1 ] &&
+   [ "$(grep -c "^decided_1=" "$MINION_HOME/tasks/race/meta")" = 1 ]'
+
 # Review cards: built from the worker's findings.json, with checkboxes and Post buttons
 FINDINGS() {  # <id> <number of findings to decide>: a findings.json like a worker writes
   jq -n --argjson k "$2" '{pr: "https://github.com/example/demo/pull/5", title: "Retry <jobs> & more", author: "dev1", head: "abc1234",
