@@ -46,15 +46,22 @@ t("tui e on a headless task asks, then edits", a == ["edit", "a1"] and p.startsw
 t("tui e refuses the supervisor, interactive tasks and reviews", tui.action(rows[0], "e") == ("the supervisor has no worktree to edit", None)
   and tui.action(rows[2], "e") == ("b2 runs interactively; talk to it with: minion attach b2 --write", None)
   and tui.action({"id": "r1", "kind": "review", "mode": "headless"}, "e") == ("review tasks keep the PR head read-only; nothing to edit", None))
-t("tui v on a research task opens its report page", tui.action({"id": "s9", "kind": "research"}, "v") == (None, ["report", "s9", "--html", "--open"]))
+t("tui v on a research task shows its report link", tui.action({"id": "s9", "kind": "research"}, "v") == (None, ["report-link", "s9"]))
+t("tui report links use the browser base URL with or without a trailing slash",
+  tui.report_url("http://127.0.0.1:9876", "s9") == "http://127.0.0.1:9876/report/s9"
+  and tui.report_url("https://minion.example.test/", "s9") == "https://minion.example.test/report/s9")
+t("tui report links reject sign-in details, invalid addresses, and terminal controls",
+  all(tui.report_url(base, "s9") is None for base in ("", "https://", "javascript:alert(1)", "https://local:bad",
+      "https://local/?t=secret", "https://user:secret@local", "https://local/#secret", "https://local/\x1b\\"))
+  and tui.report_url("https://local", "s9?t=secret") is None)
 t("tui d on a research or review task saves its markdown report", tui.action({"id": "s9", "kind": "research"}, "d") == (None, ["report", "s9", "--save"])
   and tui.action({"id": "r1", "kind": "review"}, "d") == (None, ["report", "r1", "--save"]))
 t("tui v: only research tasks have a report page", all(tui.action(r, "v") == ("only research tasks have a report page", None)
   for r in (rows[0], {"id": "x1", "kind": "ship"}, {"id": "r1", "kind": "review"})))
 t("tui d: only research and review tasks have a report", all(tui.action(r, "d") == ("only research and review tasks have a report", None)
   for r in (rows[0], {"id": "x1", "kind": "ship"})))
-t("tui facts: a research task says v opens its report and d downloads the markdown, a review only d",
-  ("Report:", None, "v open in your browser · d download (markdown)") in tui.fact_lines({"kind": "research"}, "local")
+t("tui facts: a research task says v shows its report link and d downloads the markdown, a review only d",
+  ("Report:", None, "v show link · d download (markdown)") in tui.fact_lines({"kind": "research"}, "local")
   and ("Report:", None, "d download (markdown)") in tui.fact_lines({"kind": "review"}, "local")
   and not any(l == "Report:" for l, _, _ in tui.fact_lines({"kind": "ship"}, "local")))
 t("tui key hints list v and d", "v report" in tui.KEYS and "d download" in tui.KEYS)

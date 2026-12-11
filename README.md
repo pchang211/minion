@@ -76,7 +76,7 @@ Every worker has a kind, marked by the same badge in `minion tui` and on the web
 | Open a worker's session | `minion attach <id>`: read-only, so nothing you type reaches it (local tmux, or `coder ssh -t … tmux attach -r` for remote); `--write` to type into it |
 | Glance without attaching | `minion peek <id> 60` |
 | Tell a worker something | `minion send <id> "use the v2 endpoint"` |
-| Read a research task's findings | `minion report <id>`, or `minion report <id> --html --open` for its report page in your browser (`v` in `minion tui`, "View report" on the web page) |
+| Read a research task's findings | `minion report <id>` prints the markdown. `v` in `minion tui` shows the web report link, and "View report" opens it from the web UI. `minion report <id> --html --open` opens the HTML file on the machine running the CLI. |
 | Download a research or review task's report | `minion report <id> --save [<file or folder>]` saves the markdown, `report.md` (default `~/Downloads/<id>-report.md`; `--force` overwrites), as do `d` in `minion tui` and "Download" on the web page; `--html --save` saves a research task's page instead (`<id>-report.html`) |
 | Use the browser instead | open `minion web --url`: tasks, each worker's live transcript (read-only), screens, status logs, a message box, and a "Close worker" button |
 | Restart a worker whose session is gone | `minion resume <id>` (the watcher and `minion up` do this for you) |
@@ -111,13 +111,15 @@ Your edits stay in the worktree, uncommitted; files matched by `.gitignore` aren
 | `Enter` | on a task, view its output in `less` (`minion tail <id> --all \| less -R +F`); on the supervisor, talk to it (`minion attach supervisor`) |
 | `t` | take over a worker (`minion take <id>`); asks first for a headless one, unless it's already taken over (then it just goes back in) |
 | `e` | edit a headless ship or research worker's worktree (`minion edit <id>`); asks first, and afterwards waits for Enter so you can read what was sent |
-| `v` | open a research task's report page in your browser (`minion report <id> --html --open`); the footer says if there is none yet |
+| `v` | show a research task's web report link. Click it if your terminal supports hyperlinks, or copy the URL. Press Enter to return. |
 | `d` | download a research or review task's report as markdown to `~/Downloads/<id>-report.md` (`minion report <id> --save`); the footer says where, or why not (it never overwrites a file) |
 | `m` | write a message in your editor (`$VISUAL`, `$EDITOR`, else `vi`) and send it (`minion send <id> -`); a worker gets it as its next turn, the supervisor as your instruction (`tui:`). Lines starting with `#` are left out; save it empty or quit with an error (`:cq`) to cancel |
 | `x` | close a worker (`minion done <id>`): asks `Close <id>? This stops the worker and removes its worktree. [y/N]`, any key but `y` cancels. If it refuses because of work that hasn't landed, the footer says why and asks you to type the task's id and press Enter to throw that work away (`minion done <id> --discard`); anything else (or Esc) cancels. Not offered for the supervisor |
 | `r` / `q` | refresh / quit |
 
 The output view opens at the end and follows new output: `Ctrl-C` stops following so you can scroll and search, `F` follows again, and `q` comes back to the list (and stops the tail). A headless worker shows its transcript; an interactive one a snapshot of its screen. For a worker on a Coder host, `Connecting to ☁️ <host> (Coder workspace <ws>)…` shows while `coder ssh` connects. From the supervisor's session or a take-over, detach (`Ctrl-b d`) to come back; run inside tmux, those open in a new tmux window instead and the list keeps running in its own (the inner session's prefix is `Ctrl-b Ctrl-b`). Under 80 columns it shows the list only. `MINION_TUI_EMOJI=0` swaps the emoji for `L` and `R` and leaves out the agent marks, as on terminals without UTF-8.
+
+Sign in to the Minion web UI in your browser with `minion web --url` before opening a report link from the TUI. Report links use your browser session and carry no sign-in token. When the supervisor is remote, use the forwarded web address to sign in as described in [Use it from your laptop](#use-it-from-your-laptop).
 
 ## Defaults and limits
 
@@ -131,6 +133,7 @@ In `~/.minion/config`:
 - `PR_SKILL=` selects a [PR-writing skill](#writing-prs) for ship tasks. Leave it empty or set it to `none` for the built-in draft PR workflow.
 - `REVIEW_SKILL=`: the skill review tasks follow (see "Reviewing PRs"), e.g. `REVIEW_SKILL=review-pr`; empty (the default) or `none` for the built-in review.
 - `WORKER_MODE=headless`: workers run one non-interactive turn per message (`claude -p` / `codex exec`), shown live in their tmux session; `minion take <id>` switches one to an interactive session. `interactive` gives every worker a live TUI instead (per task: `spawn --mode`).
+- `WEB_BASE_URL=` sets the browser address for report links in the TUI. Leave it empty to use `http://127.0.0.1:<WEB_PORT>` (port 8787 by default). Use an HTTP or HTTPS base without credentials, query parameters or a fragment. This setting is independent of the web server's listening port.
 
 Per project, add `agent=` and `model=` when registering it, e.g. `minion project add api git@github.com:org/api.git - - agent=codex model=gpt-5`. A single task can override both with `minion spawn ... --agent codex --model <m>`. The web page and `minion tui` show each worker's agent and model, with its logo (the web page draws Anthropic's mark for claude, OpenAI's for codex and Google's for antigravity; the TUI uses ✻, ֎ and ✦), and which of these set it (e.g. `model: gpt-5 (from project api)`), and the supervisor's from config.
 
@@ -226,6 +229,8 @@ coder ssh hc -- bash -lc 'minion web --url'             # its sign-in link; open
 ```
 
 With plain `ssh`: `ssh -t <host> minion tui`, and `ssh -L 8787:127.0.0.1:8787 <host>` for the web page. Slack works as before. On the new machine, `local` means that machine: new workers run there unless a project or `spawn --host` names a Coder host.
+
+If you forward to a different laptop port, such as `ssh -L 9888:127.0.0.1:8787 <host>`, set `WEB_BASE_URL=http://127.0.0.1:9888` in the supervisor's `~/.minion/config` and restart the TUI. In the sign-in link printed by `minion web --url` on the supervisor, replace `http://127.0.0.1:8787` with your browser-facing address and keep the `?t=…` part. Open that sign-in link on your laptop first, then press `v` in the TUI to get the report link. Over SSH and tmux, the full URL is available to copy even if hyperlinks are unsupported.
 
 ### Moving back
 

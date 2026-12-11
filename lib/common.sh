@@ -47,6 +47,7 @@ SLACK_ENABLED=0
 SLACK_DM_KINDS=review          # task kinds that also message you in your Slack DM (review only for now); empty = off
 WEB_ENABLED=1
 WEB_PORT=8787
+WEB_BASE_URL=
 WEB_SESSION=minion-web
 
 minion_load_config() {

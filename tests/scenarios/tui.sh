@@ -130,4 +130,39 @@ check "tui Ctrl-C and q in less come back and stop the tail" 'tmux capture-pane 
 tmux send-keys -t tuiless q
 wait_for 10 '! tmux has-session -t tuiless 2>/dev/null'
 
+# v prints the full report URL as visible text and as the OSC 8 destination.
+"$M" spawn rpt --kind research --project demo --task "What is the answer?" >/dev/null
+wait_for 15 'grep -q "\[rpt\] done" "$MINION_HOME/sup-received.log"'
+printf 'WEB_PORT=18787\n' >> "$MINION_HOME/config"
+report_link_pane() {
+  local i log="$T/report-$1.tty"
+  tmux new-session -d -s tuireport -x 100 -y 24 "$(printf '%q ' "$M") tui"
+  wait_for 10 'tmux capture-pane -p -t tuireport | grep -q "rpt "'
+  i=$("$M" status --json | jq 'map(.id) | index("rpt")')
+  for _ in $(seq 0 "$i"); do tmux send-keys -t tuireport j; done
+  wait_for 10 'tmux capture-pane -p -t tuireport | grep -q "v show link"'
+  tmux pipe-pane -t tuireport "cat > $(printf '%q' "$log")"
+  tmux send-keys -t tuireport v
+  wait_for 5 'grep -q "Press Enter to go back" "$log" 2>/dev/null'
+}
+report_link_visible() {
+  local url=$1 log=$2
+  tmux capture-pane -p -J -t tuireport | grep -Fxq "$url" &&
+    grep -Fq "$(printf '\033]8;;%s\033\\%s\033]8;;\033\\' "$url" "$url")" "$log"
+}
+report_link_pane default
+check "tui v shows a clickable and copyable report URL using WEB_PORT" 'report_link_visible http://127.0.0.1:18787/report/rpt "$T/report-default.tty"'
+tmux send-keys -t tuireport Enter
+wait_for 5 'tmux capture-pane -p -t tuireport | grep -q "v show link"'
+check "tui Enter returns from the report link to the selected research task" 'tmux capture-pane -p -t tuireport | grep -q "v show link"'
+tmux send-keys -t tuireport d
+wait_for 5 'tmux capture-pane -p -t tuireport | grep -q "saved .*rpt-report.md"'
+check "tui d still saves the markdown report" 'grep -q "Answer: 42" "$HOME/Downloads/rpt-report.md"'
+tmux send-keys -t tuireport q
+wait_for 10 '! tmux has-session -t tuireport 2>/dev/null'
+printf 'WEB_BASE_URL="https://minion.example.test:9443/"\n' >> "$MINION_HOME/config"
+report_link_pane custom
+check "tui v honors a custom browser origin without exposing sign-in details" 'report_link_visible https://minion.example.test:9443/report/rpt "$T/report-custom.tty"'
+tmux kill-session -t tuireport
+
 finish

@@ -6,8 +6,7 @@ recent messages) beside it, and keys to look closer: Enter on a worker shows
 its output in `less` (`minion tail <id> --all | less -R +F`, q comes back),
 Enter on the supervisor attaches to it (that's how you talk to it), `t` takes a
 worker over (`minion take`), `e` edits a headless worker's worktree (`minion
-edit`), `v` opens a research task's report page in
-your browser (`minion report <id> --html --open`), `d` downloads a research or
+edit`), `v` shows a research task's report link, `d` downloads a research or
 review task's report as markdown (`minion report <id> --save`, report.md to
 ~/Downloads), `m` writes a message in your editor and sends it (`minion
 send <id> -`), and `x` closes a worker after you confirm (`minion done <id>`;
@@ -17,7 +16,7 @@ runs `minion done <id> --discard`).
 Standard library only, like web/server.py. All data comes from `minion status
 --json`, `minion status supervisor` and local files under MINION_HOME, so local
 and Coder workers look the same; nothing here talks to a host until you look at
-a worker's output, go into a session, open a report page or send a message, and
+a worker's output, go into a session, download a report or send a message, and
 then a "Connecting to ☁️ ..." line explains the wait for Coder. Apart from `m`,
 the TUI sends no messages and changes no task state itself; `x` changes it only
 through `minion done`.
@@ -39,6 +38,7 @@ import tempfile
 import threading
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MINION = os.environ.get("MINION_BIN", "minion")
 HOME = Path(os.environ.get("MINION_HOME", Path.home() / ".minion"))
@@ -137,7 +137,7 @@ def is_headless(task):
 
 
 def action(row, key):
-    """What a key does on a row: (confirmation prompt or None, minion args), or
+    """What a key does on a row: (confirmation prompt or None, action args), or
     None, or (why it isn't available, None) to show on the footer."""
     tid = row["id"]
     if key == "enter":
@@ -159,7 +159,7 @@ def action(row, key):
     if key == "v":
         if tid == "supervisor" or kind_of(row) != "research":
             return "only research tasks have a report page", None
-        return None, ["report", tid, "--html", "--open"]
+        return None, ["report-link", tid]
     if key == "d":  # the markdown report, which research and review tasks both write
         if tid == "supervisor" or kind_of(row) not in ("research", "review"):
             return "only research and review tasks have a report", None
@@ -170,6 +170,19 @@ def action(row, key):
         if is_closed(row):
             return f"{tid} is already closed", None
         return close_prompt(tid), ["done", tid]
+    return None
+
+
+def report_url(base, tid):
+    """A browser-facing report URL without credentials, query or fragment."""
+    if not ID_RE.fullmatch(tid) or re.search(r"[\s\x00-\x1f\x7f-\x9f\\?#]", base):
+        return None
+    try:
+        parsed = urlsplit(base)
+        if parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None and parsed.port != 0:
+            return f"{base.rstrip('/')}/report/{tid}"
+    except ValueError:
+        pass
     return None
 
 
@@ -238,8 +251,7 @@ BACK_PROMPT = "Press Enter to go back to minion tui."
 
 
 def wait_for_enter():
-    """After `minion edit` outside tmux: keep its last words (the message sent to
-    the worker, or why nothing was) on screen until Enter, before curses redraws."""
+    """Keep output on screen until Enter, before curses redraws."""
     try:
         print(f"\n{BACK_PROMPT}", end="", flush=True)
         with open("/dev/tty") as tty:
@@ -450,7 +462,7 @@ def fact_lines(task, transport, turn="", emoji=False):
         out.append(("Reviews:", None, task.get("review_pr") or "?"))
         out.append(("Report:", None, "d download (markdown)"))
     if kind == "research":
-        out.append(("Report:", None, "v open in your browser · d download (markdown)"))
+        out.append(("Report:", None, "v show link · d download (markdown)"))
     prs = pr_lines(task)
     if prs or kind == "ship":
         for k, p in enumerate(prs or ["(none yet)"]):
@@ -940,9 +952,21 @@ class App:
             self.flash = clean(f"send failed: {e}")
         self.refresh_data()
 
-    def open_report(self, args):
-        """`v`: fetch a research task's report page and open it in the browser; `d`: save the
-        report as markdown (report.md) to ~/Downloads. Both stay in curses."""
+    def show_report_link(self, tid):
+        url = report_url(os.environ.get("WEB_BASE_URL", ""), tid)
+        if url is None:
+            self.flash = "Set WEB_BASE_URL to a web address without sign-in details."
+            return
+        # Leave curses so the URL can wrap naturally and the terminal sees OSC 8.
+        # tmux handles OSC 8 natively where supported. The label is the full URL.
+        curses.endwin()
+        print("\nSign in to Minion in your browser first, then open or copy this link:")
+        print(f"\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\")
+        wait_for_enter()
+        self.scr.clear()
+
+    def download_report(self, args):
+        """`d`: save the report as markdown (report.md) to ~/Downloads."""
         note = self.note(args)
         if note:
             self.flash = note
@@ -950,8 +974,7 @@ class App:
         try:
             code, out, err = run(*args, timeout=120)
             last = (err.strip().splitlines() or [""])[-1]
-            done = (f"saved {(out.strip().splitlines() or ['?'])[-1]}" if "--save" in args
-                    else f"opened {args[1]}'s report in your browser")
+            done = f"saved {(out.strip().splitlines() or ['?'])[-1]}"
             self.flash = clean(done if code == 0
                                else (re.sub(r"^minion: ", "", last) or f"minion {' '.join(args)} failed ({code})"))
         except (OSError, subprocess.SubprocessError) as e:
@@ -1025,8 +1048,11 @@ class App:
                     continue
                 if prompt and not self.ask(prompt):
                     continue
+                if args[0] == "report-link":
+                    self.show_report_link(args[1])
+                    continue
                 if args[0] == "report":
-                    self.open_report(args)
+                    self.download_report(args)
                     continue
                 if args[0] == "done":
                     self.close_task(args[1])
