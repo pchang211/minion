@@ -64,7 +64,7 @@ t("tui facts: a research task says v shows its report link and d downloads the m
   ("Report:", None, "v show link · d download (markdown)") in tui.fact_lines({"kind": "research"}, "local")
   and ("Report:", None, "d download (markdown)") in tui.fact_lines({"kind": "review"}, "local")
   and not any(l == "Report:" for l, _, _ in tui.fact_lines({"kind": "ship"}, "local")))
-t("tui key hints list v and d", "v report" in tui.KEYS and "d download" in tui.KEYS)
+t("tui key hints list w, v and d", "w web UI" in tui.KEYS and "v report" in tui.KEYS and "d download" in tui.KEYS)
 t("tui mode shows an edit hold", tui.mode_text({"mode": "headless"}, "editing") == "headless (on hold: minion edit)")
 t("tui outside tmux runs the command on the terminal", tui.session_command(["attach", "a1"], False, "/m", "/h") == ["/m", "attach", "a1"])
 t("tui inside tmux opens a new window, quoted", tui.session_command(["attach", "a1"], True, "/my m", "/h") == ["tmux", "new-window", "-n", "a1", "env -u TMUX MINION_HOME=/h '/my m' attach a1"])

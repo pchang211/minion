@@ -6,8 +6,9 @@ recent messages) beside it, and keys to look closer: Enter on a worker shows
 its output in `less` (`minion tail <id> --all | less -R +F`, q comes back),
 Enter on the supervisor attaches to it (that's how you talk to it), `t` takes a
 worker over (`minion take`), `e` edits a headless worker's worktree (`minion
-edit`), `v` shows a research task's report link, `d` downloads a research or
-review task's report as markdown (`minion report <id> --save`, report.md to
+edit`), `w` shows the web UI sign-in link, `v` shows a research task's report
+link, `d` downloads a research or review task's report as markdown
+(`minion report <id> --save`, report.md to
 ~/Downloads), `m` writes a message in your editor and sends it (`minion
 send <id> -`), and `x` closes a worker after you confirm (`minion done <id>`;
 if it has work that hasn't landed, a second confirmation, typing the task's id,
@@ -50,7 +51,7 @@ WARN = {"paused", "pr"}
 LIST_W = 34
 LABEL_W = 10  # the detail pane's fact labels
 REFRESH_MS = 3000
-KEYS = "enter view output · t take over · e edit · v report · d download · m message · x close · r refresh · q quit"
+KEYS = "w web UI · enter view output · t take over · e edit · v report · d download · m message · x close · r refresh · q quit"
 # Two-cell icons: where a worker runs, and its kind. PLAIN_ICONS stand in when the
 # terminal can't draw emoji.
 KIND_ICONS = {"ship": "🚢", "research": "🔬", "review": "👀"}
@@ -63,6 +64,7 @@ TYPES = {"ship": "ship (code change → PR)", "research": "research (investigati
          "review": "review (reviews a PR)"}
 SUPERVISOR = {"id": "supervisor", "state": ""}
 CTRL_RE = re.compile("[\x00-\x08\x0a-\x1f\x7f\x80-\x9f]")
+WEB_BASE_ERROR = "Set WEB_BASE_URL to an HTTP or HTTPS address without sign-in details."
 
 
 def timing_file(value, home):
@@ -173,17 +175,22 @@ def action(row, key):
     return None
 
 
-def report_url(base, tid):
-    """A browser-facing report URL without credentials, query or fragment."""
-    if not ID_RE.fullmatch(tid) or re.search(r"[\s\x00-\x1f\x7f-\x9f\\?#]", base):
+def web_base_url(base):
+    """Validate the browser address before printing a link or adding a token."""
+    if re.search(r"[\s\x00-\x1f\x7f-\x9f\\?#]", base):
         return None
     try:
         parsed = urlsplit(base)
         if parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None and parsed.port != 0:
-            return f"{base.rstrip('/')}/report/{tid}"
+            return base.rstrip("/")
     except ValueError:
         pass
     return None
+
+
+def report_url(base, tid):
+    base = web_base_url(base)
+    return f"{base}/report/{tid}" if base and ID_RE.fullmatch(tid) else None
 
 
 def is_closed(task):
@@ -955,14 +962,42 @@ class App:
     def show_report_link(self, tid):
         url = report_url(os.environ.get("WEB_BASE_URL", ""), tid)
         if url is None:
-            self.flash = "Set WEB_BASE_URL to a web address without sign-in details."
+            self.flash = WEB_BASE_ERROR
             return
-        # Leave curses so the URL can wrap naturally and the terminal sees OSC 8.
-        # tmux handles OSC 8 natively where supported. The label is the full URL.
-        curses.endwin()
-        print("\nSign in to Minion in your browser first, then open or copy this link:")
-        print(f"\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\")
-        wait_for_enter()
+        self.show_link(url, "Sign in to Minion in your browser first (w in the TUI).")
+
+    def show_web_sign_in(self):
+        base = web_base_url(os.environ.get("WEB_BASE_URL", ""))
+        if base is None:
+            self.flash = WEB_BASE_ERROR
+            return
+        error = "Could not get the Minion web sign-in link."
+        try:
+            code, out, _ = run("web", "--url")
+        except (OSError, subprocess.SubprocessError):
+            self.flash = error
+            return
+        # Keep the CLI's sign-in query and use the address reachable by the browser.
+        query = out.strip().partition("?")[2]
+        if code or not re.fullmatch(r"t=[a-zA-Z0-9]+", query):
+            self.flash = error
+            return
+        self.show_link(f"{base}/?{query}", "Open this link to sign in to the Minion web UI.")
+
+    def show_link(self, url, message):
+        # Write directly so the terminal can wrap the full URL and handle OSC 8.
+        # Keep the link on the TUI screen so Enter clears it, including for sign-in.
+        self.scr.timeout(-1)
+        while True:
+            self.scr.clear()
+            self.scr.refresh()
+            print(f"{message}\r\n\r\n\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\"
+                  f"\r\n\r\n{BACK_PROMPT}", end="", flush=True)
+            key = self.scr.getch()
+            while key not in (10, 13, curses.KEY_ENTER, 27, curses.KEY_RESIZE):
+                key = self.scr.getch()
+            if key != curses.KEY_RESIZE:
+                break
         self.scr.clear()
 
     def download_report(self, args):
@@ -1035,6 +1070,8 @@ class App:
                 return
             elif key == ord("r"):
                 self.refresh_data()
+            elif key == ord("w"):
+                self.show_web_sign_in()
             elif key == ord("m"):
                 self.compose((self.selected() or SUPERVISOR)["id"])
             elif key in (10, 13, curses.KEY_ENTER, ord("t"), ord("e"), ord("v"), ord("d"), ord("x")):
