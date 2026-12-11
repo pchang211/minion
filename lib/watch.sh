@@ -69,10 +69,11 @@ slack_quiet() {  # <id>
 
 # A review's decisions and results also go to the owner's Slack DM (slack_dm_wanted,
 # lib/slack.sh); the supervisor's line then says so, and it still relays them as usual.
-forward_event() {  # <id> <state> <message>
-  local id=$1 st=$2 msg=$3 dm=''
-  case "$st" in
-    needs-decision|done|blocked|failed) slack_dm_wanted "$id" && slack_dm_event "$id" "$st" "$msg" && dm="sent to the user's Slack DM" ;;
+forward_event() {  # <id> <state> <message> [follow-up 0|1]
+  local id=$1 st=$2 msg=$3 followup=${4:-0} dm=''
+  case "$st:$followup" in
+    needs-decision:*|done:*|blocked:*|failed:*|note:1)
+      slack_dm_wanted "$id" && slack_dm_event "$id" "$st" "$msg" "$followup" && dm="sent to the user's Slack DM" ;;
   esac
   if slack_quiet "$id"; then
     sup_post "[$id] $st: $msg [quiet: not posted to the shared Slack thread $(meta_get "$id" slack_channel):$(meta_get "$id" slack_ts)${dm:+; $dm}]"
@@ -82,7 +83,7 @@ forward_event() {  # <id> <state> <message>
   # Once minion has posted a task's final "finished" message, the worker's own
   # "done" line after it says nothing new, so it goes to the supervisor only.
   [ "$st" = done ] && [ "$(meta_get "$id" slack_final)" = 1 ] && return 0
-  slack_dm_inline "$id" "$st" "$msg" && return 0
+  slack_dm_inline "$id" "$st" "$msg" "$followup" && return 0
   slack_mirror "$id" "$(slack_status_text "$id" "$st" "$msg")"
 }
 
@@ -128,19 +129,36 @@ parse_status_line() {  # <line> -> STATUS_STATE and STATUS_MESSAGE, or return 1
 }
 
 handle_status_line() {  # <id> <line>
-  local id=$1 st msg STATUS_STATE STATUS_MESSAGE
+  local id=$1 st msg kind previous followup=0 STATUS_STATE STATUS_MESSAGE
   parse_status_line "$2" || return 0
-  st=$STATUS_STATE; msg=$STATUS_MESSAGE
+  st=$STATUS_STATE; msg=$STATUS_MESSAGE; kind=$(meta_get "$id" kind)
+  if [ "$kind" = review ]; then
+    case "$st" in
+      done|note)
+        previous=$(meta_get "$id" state)
+        case "$st:$previous" in
+          done:*|note:done|note:working)
+            if [ "$(meta_get "$id" review_done)" = 1 ]; then
+              followup=1
+            else
+              [ "$previous" != done ] || followup=1
+              [ "$st" != done ] || meta_set "$id" review_done 1
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
   [ "$st" = note ] || meta_set "$id" state "$st"
   # A ship's PRs are recorded only from its own `pr:` / `ready:` reports, so a PR
   # mentioned in passing (e.g. "blocked: waiting for #123") is never mistaken for one.
-  if [ "$(meta_get "$id" kind)" = ship ]; then case "$st" in pr|ready) record_pr "$id" "$msg" ;; esac; fi
+  if [ "$kind" = ship ]; then case "$st" in pr|ready) record_pr "$id" "$msg" ;; esac; fi
   # Each question a review asks is numbered, so minion decide takes one answer per question.
-  if [ "$st" = needs-decision ] && [ "$(meta_get "$id" kind)" = review ]; then
+  if [ "$st" = needs-decision ] && [ "$kind" = review ]; then
     case "$msg" in "review of "*) local seq; seq=$(meta_get "$id" dm_seq); meta_set "$id" dm_seq $(( ${seq:-0} + 1 )) ;; esac
   fi
   [ "$st" = working ] && return 0
-  forward_event "$id" "$st" "$msg"
+  forward_event "$id" "$st" "$msg" "$followup"
 }
 
 watch_task() {  # <id>
@@ -159,6 +177,12 @@ watch_task() {  # <id>
   off=$(meta_get "$id" status_off); t=$(now)
 
   if [ "$size" -gt "${off:-0}" ]; then
+    # Reviews already finished before review_done was recorded have a done
+    # line in the mirror. Check before adding the new batch to that history.
+    if [ "$(meta_get "$id" kind)" = review ] && [ -z "$(meta_get "$id" review_done)" ] &&
+       grep -Eq '^[0-9]+ +done *:' "$TASKS_DIR/$id/status" 2>/dev/null; then
+      meta_set "$id" review_done 1
+    fi
     printf '%s\n' "$body" >> "$TASKS_DIR/$id/status"
     meta_set "$id" status_off "$size"
     while IFS= read -r line; do
