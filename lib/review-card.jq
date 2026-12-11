@@ -28,6 +28,7 @@ def ref: ($pr | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\
       + (if (.risk_reason | str) != "" then " — \(.risk_reason | esc | cut(500))" else "" end)
       + "\n"
       + (if $np > 0 then "Posted \($np) comment(s)" + (if ($urls | length) > 0 then ": " + ($urls | map("<\(.)|review>") | join(", ")) else "" end)
+         elif $st == "done" then "No comments posted"
          else "Nothing posted yet" end))}}
   ]
 + (if $asking then

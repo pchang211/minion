@@ -141,6 +141,7 @@ slack_dm_label() {  # <state>
   case "$1" in
     needs-decision) echo "needs your call" ;;
     blocked) echo "is blocked" ;;
+    note) echo "follow-up" ;;
     *) echo "$1" ;;
   esac
 }
@@ -223,15 +224,18 @@ slack_dm_post() {  # <id> <text> <now> [blocks]
 
 # Say where things stand now on the task's latest card (its checkboxes and
 # buttons removed, "Now: <text>" added), or else on its plain DM root.
-slack_dm_now() {  # <id> <text>
+slack_dm_now() {  # <id> <text> [fresh blocks]
   local f="$TASKS_DIR/$1/dm_card.json" ts blocks
   [ -n "$2" ] || return 0
   ts=$(meta_get "$1" dm_card_ts)
   if [ -s "$f" ] && [ -n "$ts" ]; then
-    blocks=$(jq -c --arg now "Now: $2" '[.[] | select(.type != "actions" and .block_id != "hint")]
-      + [{type: "context", block_id: "now", elements: [{type: "mrkdwn", text: ($now | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;"))}]}]' "$f") \
-      && slack_update "$(meta_get "$1" dm_card_ch)" "$ts" "Review: now $2" "$blocks" \
-      || warn "could not update the Slack card for $1"
+    if blocks=$(jq -c --arg now "Now: $2" '[.[] | select(.type != "actions" and .block_id != "hint")]
+      + [{type: "context", block_id: "now", elements: [{type: "mrkdwn", text: ($now | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;"))}]}]' <<< "${3:-$(cat "$f")}") \
+      && slack_update "$(meta_get "$1" dm_card_ch)" "$ts" "Review: now $2" "$blocks"; then
+        [ -z "${3:-}" ] || printf '%s\n' "$3" > "$f"
+    else
+      warn "could not update the Slack card for $1"
+    fi
     return 0
   fi
   ts=$(meta_get "$1" slack_dm_ts); [ -n "$ts" ] && slack_dm_ready || return 0
@@ -239,40 +243,62 @@ slack_dm_now() {  # <id> <text>
 Now: $2" || warn "could not update the Slack DM for $1"
 }
 
+# Refresh the existing finished card in place from the latest findings.
+slack_dm_refresh() {  # <id>
+  local blocks=''
+  if [ -n "$(meta_get "$1" dm_card_ts)" ]; then blocks=$(slack_dm_card "$1" done); fi
+  slack_dm_now "$1" done "$blocks"
+}
+
 # A review whose own thread is the user's DM: its decision and result go there
 # as cards (in place of the plain mirror). Fails when there is no card to post.
-slack_dm_inline() {  # <id> <state> <message>
+slack_dm_inline() {  # <id> <state> <message> <follow-up 0|1>
   local id=$1 blocks
   [ "$SLACK_ENABLED" = 1 ] && [ "$(meta_get "$id" kind)" = review ] || return 1
   case "$(meta_get "$id" slack_channel)" in D*) ;; *) return 1 ;; esac
+  if [ "$4" = 1 ]; then
+    slack_dm_refresh "$id"
+    return 1   # Let the watcher post the answer through the plain mirror.
+  fi
   blocks=$(slack_dm_card "$id" "$2"); [ -n "$blocks" ] || return 1
   slack_dm_now "$id" "$(slack_dm_label "$2")"
   slack_dm_send "$id" "$(meta_get "$id" slack_channel)" "$(meta_get "$id" slack_ts)" "$(slack_status_text "$id" "$2" "$3")" "$blocks" >/dev/null
 }
 
+slack_dm_post_event() {  # <id> <state|followup-state> <message> <now>
+  local id=$1 st=$2 msg=$3 now=$4 blocks=''
+  case "$st" in
+    followup-*) st=${st#followup-}; slack_dm_refresh "$id"; now='' ;;
+    *) blocks=$(slack_dm_card "$id" "$st") ;;
+  esac
+  slack_dm_post "$id" "$(slack_dm_text "$id" "$st" "$msg")" "$now" "$blocks"
+}
+
 # One status line to the DM. On failure it is kept (dm_pending) for the watcher
 # to retry. Returns 0 only when it was posted.
-slack_dm_event() {  # <id> <state> <message>
-  local id=$1 now
+slack_dm_event() {  # <id> <state> <message> <follow-up 0|1>
+  local id=$1 st=$2 now
   slack_dm_ready || return 1     # the bridge never ran: nothing to retry (minion doctor warns)
   case "$2" in needs-decision) now="needs your call (see the latest reply)" ;; *) now="$(slack_dm_label "$2"): $3" ;; esac
+  [ "$4" != 1 ] || st="followup-$st"
   meta_set "$id" dm_tries 0
-  if slack_dm_post "$id" "$(slack_dm_text "$id" "$2" "$3")" "$now" "$(slack_dm_card "$id" "$2")"; then meta_set "$id" dm_pending ''; return 0; fi
-  meta_set "$id" dm_pending "$2|$3"
+  if slack_dm_post_event "$id" "$st" "$3" "$now"; then meta_set "$id" dm_pending ''; return 0; fi
+  meta_set "$id" dm_pending "$st|$3"
   return 1
 }
 
 # The watcher, each round: retry a DM that failed, three times, then tell the supervisor.
 slack_dm_retry() {  # <id>
-  local id=$1 p tries
+  local id=$1 p st tries
   p=$(meta_get "$id" dm_pending); [ -n "$p" ] || return 0
-  if slack_dm_post "$id" "$(slack_dm_text "$id" "${p%%|*}" "${p#*|}")" "$(slack_dm_label "${p%%|*}")" "$(slack_dm_card "$id" "${p%%|*}")"; then
+  st=${p%%|*}
+  if slack_dm_post_event "$id" "$st" "${p#*|}" "$(slack_dm_label "${st#followup-}")"; then
     meta_set "$id" dm_pending ''; return 0
   fi
   tries=$(meta_get "$id" dm_tries); tries=$(( ${tries:-0} + 1 )); meta_set "$id" dm_tries "$tries"
   if [ "$tries" -ge 3 ]; then
     meta_set "$id" dm_pending ''
-    sup_post "[$id] watcher: could not send the user's Slack DM about this review's ${p%%|*} line (Slack refused it $((tries + 1)) times; see state/watch.err). Handle it here as usual."
+    sup_post "[$id] watcher: could not send the user's Slack DM about this review's ${st#followup-} line (Slack refused it $((tries + 1)) times; see state/watch.err). Handle it here as usual."
   fi
 }
 

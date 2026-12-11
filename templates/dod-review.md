@@ -94,6 +94,8 @@ Then report one line and end your turn. This line is the whole message the user 
 
 **The answer.** A `post: <numbers>` message (from the user's Slack thread or relayed by the supervisor) names the escalated findings the user chose, possibly with edited text: post exactly those (with the edits) as one more COMMENT review, following the posting rules, add it to `## Posted`, and report `done: posted <k> more comment(s) (<review url>)`. Numbers that don't exist or weren't escalated are not posted; list them in the `done:` line as ignored. `post: none` → `done: nothing more posted`.
 
+For a follow-up question about a finished review, put the answer itself in your `done:` line so it can be read in the Slack thread.
+
 # Re-review
 
 Only a message starting with `re-review` (sent by the supervisor when the user asks) starts one. If the PR's head has not moved (always the case for a merged PR), report `done: no new commits since <short sha>; nothing to re-review`. Otherwise fetch the new head: `git fetch origin +refs/pull/{{PR_NUMBER}}/head:refs/heads/{{BRANCH}}`, then `git reset --hard {{BRANCH}}` in your worktree. Review only `<old head>..<new head>` (with a review skill, run it again on that range), append a `## Re-review <short sha>` section to the report with findings numbered after the existing ones, and post and escalate by the same rules with `commit_id` = the new head.

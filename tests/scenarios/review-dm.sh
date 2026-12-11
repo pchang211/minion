@@ -135,11 +135,46 @@ check "an invalid findings.json falls back to the plain line" '[ "$(cat "$T/card
 RDMETA rdf; FINDINGS rdf 1
 : > "$T/card.slack"; CARDLIB 'slack_post() { [ -n "${4:-}" ] && return 1; printf "post|%s|%s|%s|\n" "$1" "$2" "$3" >> "$DM"; echo 61.1; }; handle_status_line rdf "14 done: risk LOW; posted 1 comment(s)"'
 check "a card Slack refuses is posted again as plain text" '[ "$(cat "$T/card.slack")" = "post|DOWN|-|*Review done* · risk LOW; posted 1 comment(s) <https://github.com/example/demo/pull/5>|" ] && [ "$(RDM rdf slack_dm_ts)" = 61.1 ] && [ -z "$(RDM rdf dm_card_ts)" ]'
+# First completion still gets a card. Subsequent answers only refresh that card
+# and use plain replies, whether the DM was opened by minion or bound directly.
+RDMETA rdh 'slack_channel=CREV
+slack_ts=8.2
+'
+printf '%s\n' '{"risk":"LOW","findings":[],"posted":[]}' > "$T/rdtask/rdh/findings.json"
+: > "$T/card.slack"; CARDLIB "handle_status_line rdh '16 done: no concerns found'"
+check "a finished review with no comments says so on its first result card" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "post|DOWN|-" ] && CARD 1 | jq -e ".[2].text.text == \"*Risk: LOW*\\nNo comments posted\"" >/dev/null'
+FINDINGS rdh 0
+CARDLIB "handle_status_line rdh '17 done: I found another concern.'"
+check "a repeated done refreshes the original card from the latest findings and replies without blocks" '
+  [ "$(sed -n 2p "$T/card.slack" | cut -d"|" -f1-3)" = "update|DOWN|60.1" ] &&
+  sed -n 2p "$T/card.slack" | cut -d"|" -f4- | jq -e ".[2].text.text | contains(\"*Risk: MEDIUM*\")" >/dev/null &&
+  [ "$(sed -n 3p "$T/card.slack")" = "post|DOWN|60.1|*Review done* · I found another concern. <https://github.com/example/demo/pull/5>|" ] &&
+  [ "$(RDM rdh dm_card_ts)" = 60.1 ] && [ "$(wc -l < "$T/card.slack" | tr -d " ")" = 3 ]'
+CARDLIB "handle_status_line rdh '18 note: That case is covered.'"
+check "a follow-up note stays a plain reply in the private thread" '
+  [ "$(tail -n 1 "$T/card.slack")" = "post|DOWN|60.1|*Review follow-up* · That case is covered. <https://github.com/example/demo/pull/5>|" ] &&
+  [ "$(RDM rdh dm_card_ts)" = 60.1 ] && ! grep -q "^post|CREV|" "$T/card.slack"'
+CARDLIB "slack_post() { return 1; }; handle_status_line rdh '19 done: The other case is covered too.'"
+CARDLIB "slack_dm_retry rdh"
+check "retrying a repeated done still sends a plain reply" '
+  [ "$(tail -n 1 "$T/card.slack")" = "post|DOWN|60.1|*Review done* · The other case is covered too. <https://github.com/example/demo/pull/5>|" ] &&
+  [ -z "$(RDM rdh dm_pending)" ] && [ "$(RDM rdh dm_card_ts)" = 60.1 ] && ! grep -q "^post|CREV|" "$T/card.slack"'
+
 RDMETA rdg 'slack_channel=D3
 slack_ts=8.1
 '; FINDINGS rdg 1
-: > "$T/card.slack"; CARDLIB "handle_status_line rdg '15 $RDQ'"
+: > "$T/card.slack"; CARDLIB "handle_status_line rdg '20 $RDQ'"
 check "a review whose thread is the DM gets its card there, in place of the plain line" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "post|D3|8.1" ] && CARD 1 | jq -e "any(.[]; .block_id == \"answer\")" >/dev/null && [ -z "$(RDM rdg slack_dm_ts)" ] && [ "$(RDM rdg dm_card_ts)" = 60.1 ]'
+CARDLIB "handle_status_line rdg '21 done: Posted one comment.'"
+rdg_card=$(RDM rdg dm_card_ts)
+check "the first done after a decision still posts a result card" '
+  [ "$rdg_card" = 60.3 ] && CARD 3 | jq -e "all(.[]; .type != \"actions\") and (.[2].text.text | contains(\"Posted 1 comment(s)\"))" >/dev/null'
+: > "$T/card.slack"
+CARDLIB "handle_status_line rdg '22 working: new message after done'; handle_status_line rdg '23 done: The retry stops at three attempts.'"
+check "a follow-up after returning to working replies in the bound DM and edits only the existing result card" '
+  [ "$(sed -n 1p "$T/card.slack" | cut -d"|" -f1-3)" = "update|D3|$rdg_card" ] &&
+  [ "$(sed -n 2p "$T/card.slack")" = "post|D3|8.1|*rdg* · done: The retry stops at three attempts. <https://github.com/example/demo/pull/5>|" ] &&
+  [ "$(RDM rdg dm_card_ts)" = "$rdg_card" ] && [ "$(wc -l < "$T/card.slack" | tr -d " ")" = 2 ]'
 check "the review brief has the worker write findings.json before each decision or result" 'B=$ROOT/templates/dod-review.md; grep -q "^# Write findings.json" "$B" && grep -q "Before every .needs-decision:. or .done:. report" "$B" && grep -q "\"action\": \"decide\"" "$B"'
 # A quiet review's result line: proposed in the DM with buttons, posted to the shared thread once
 LINELIB() { DM="$T/line.slack" LIB eval "SLACK_ENABLED=1; SLACK_BOT_TOKEN=x; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" \"\${4:-}\" >> \"\$DM\"; echo 70.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; }; $1"; }
