@@ -14,13 +14,14 @@ render_tpl() {  # <file>
   }' "$1"
 }
 
-# ---- projects.conf: <name> <url> [host|-] [base|-] [agent=..] [model=..] [clone=..] [review=..] ----
+# ---- projects.conf: <name> <url> [host|-] [base|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..] ----
 # clone=<path>: an existing checkout on the host to add worktrees from, instead of
 # minion's own clone in <host root>/projects/<name>. "~/" means the host's home.
 # review=<skill>: the review skill for review tasks (none = the built-in review).
-project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P_REVIEW
+# pr-skill=<skill>: the PR-writing skill for ship tasks (none = built-in).
+project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P_REVIEW P_PR_SKILL
   local line tok n=0
-  P_URL='' P_HOST='' P_BASE='' P_AGENT='' P_MODEL='' P_CLONE='' P_REVIEW=''
+  P_URL='' P_HOST='' P_BASE='' P_AGENT='' P_MODEL='' P_CLONE='' P_REVIEW='' P_PR_SKILL=''
   line=$(conf_lookup "$MINION_HOME/projects.conf" "$1") || return 1
   for tok in $line; do
     case "$tok" in
@@ -28,6 +29,7 @@ project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P
       model=*) P_MODEL=${tok#model=} ;;
       clone=*) P_CLONE=${tok#clone=} ;;
       review=*) P_REVIEW=${tok#review=} ;;
+      pr-skill=*) P_PR_SKILL=${tok#pr-skill=} ;;
       *) n=$((n + 1)); [ "$tok" = - ] && continue
          case $n in 1) P_URL=$tok ;; 2) P_HOST=$tok ;; 3) P_BASE=$tok ;; esac ;;
     esac
@@ -130,7 +132,7 @@ EOF
 }
 
 cmd_spawn() {
-  local id='' kind=ship project='' host='' agent='' model='' base='' task='' wmode='' pr_url='' rskill='' rskill_flag=0 summary=
+  local id='' kind=ship project='' host='' agent='' model='' base='' task='' wmode='' pr_url='' rskill='' rskill_flag=0 pskill='' pskill_flag=0 summary=
   id=${1:-}; shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -146,10 +148,11 @@ cmd_spawn() {
       --summary) summary=$2; shift 2 ;;
       --pr) pr_url=$2; shift 2 ;;
       --review-skill) rskill=$2; rskill_flag=1; shift 2 ;;
+      --pr-skill) [ $# -ge 2 ] || die "--pr-skill requires a skill name or none"; pskill=$2; pskill_flag=1; shift 2 ;;
       *) die "spawn: unknown option $1" ;;
     esac
   done
-  valid_id "$id" || die "usage: minion spawn <id> --kind ship|research|review --project <name> --task <text> [--summary <text>] [--pr <url>] [--review-skill <name>|none] [--host h] [--agent a] [--model m] [--base b]  (id: lowercase letters, digits, dashes)"
+  valid_id "$id" || die "usage: minion spawn <id> --kind ship|research|review --project <name> --task <text> [--summary <text>] [--pr <url>] [--review-skill <name>|none] [--pr-skill <name>|none] [--host h] [--agent a] [--model m] [--base b]  (id: lowercase letters, digits, dashes)"
   [ "$id" = supervisor ] && die "'supervisor' is reserved"
   task_exists "$id" && die "task $id already exists"
   case "$kind" in ship|research|review) ;; *) die "--kind must be ship, research or review" ;; esac
@@ -161,6 +164,7 @@ cmd_spawn() {
     [ -z "$pr_url" ] || die "--pr is only for --kind review"
     [ "$rskill_flag" = 0 ] || die "--review-skill is only for --kind review"
   fi
+  [ "$kind" = ship ] || [ "$pskill_flag" = 0 ] || die "--pr-skill is only for --kind ship"
   [ -n "$task" ] || die "--task or --task-file is required"
   [ -n "$project" ] || die "--project is required (see: minion projects)"
   # The summary the UIs show, set once here and never changed: the flag's text,
@@ -169,7 +173,18 @@ cmd_spawn() {
   [ -n "$summary" ] || summary=$(printf '%s' "$task" | task_summary 300 sentence) || die "jq failed on the task text"
 
   project_load "$project" || die "unknown project '$project' (minion project add <name> <git-url> ...)"
-  local pr_num=''
+  local pr_num='' skill='' skill_flag=0 skill_dir='' skill_label=''
+  # A spawn flag overrides the project, then config. Empty and "none" use the built-in workflow.
+  case "$kind" in
+    review)
+      if [ "$rskill_flag" = 0 ]; then rskill=${P_REVIEW:-${REVIEW_SKILL:-}}; fi
+      skill=$rskill skill_flag=$rskill_flag skill_dir=review-skill skill_label=review ;;
+    ship)
+      if [ "$pskill_flag" = 0 ]; then pskill=${P_PR_SKILL:-${PR_SKILL:-}}; fi
+      skill=$pskill skill_flag=$pskill_flag skill_dir=pr-skill skill_label=PR-writing ;;
+  esac
+  [ "$skill" = none ] && skill=''
+  [ -z "$skill" ] || valid_skill_name "$skill" || die "bad $skill_label skill name $skill"
   if [ "$kind" = review ]; then
     case "$pr_url" in *$'\n'*) die "--pr must be a full GitHub PR URL" ;; esac
     printf '%s\n' "$pr_url" | grep -qE '^https://github\.com/[^/]+/[^/]+/pull/[0-9]+/?$' || die "--pr must be a full GitHub PR URL"
@@ -178,10 +193,6 @@ cmd_spawn() {
     local pr_repo proj_repo live st
     pr_repo=$(gh_repo_of "$pr_url"); proj_repo=$(gh_repo_of "$P_URL")
     [ "$pr_repo" = "$proj_repo" ] || die "$pr_url is in $pr_repo, but project $project is ${proj_repo:-$P_URL}"
-    # The review skill: spawn flag, then the project, then config; "none" or empty = built-in.
-    if [ "$rskill_flag" = 0 ]; then rskill=${P_REVIEW:-${REVIEW_SKILL:-}}; fi
-    [ "$rskill" = none ] && rskill=''
-    [ -z "$rskill" ] || valid_skill_name "$rskill" || die "bad review skill name $rskill"
     need gh
     live=$(gh pr view "$pr_url" --json state,baseRefName -q '[.state, .baseRefName] | join(" ")' 2>&1) \
       || die "cannot read $pr_url: $live"
@@ -223,9 +234,9 @@ EOF
   session="minion-$id"; uuid=$(new_uuid)
 
   echo "preparing $project on $host..."
-  out=$(host_run "$host" "$root" "$project" "$P_URL" "$base" "$id" "$branch" "$P_CLONE" "$pr_num" "$rskill" "$rskill_flag" <<'EOF'
+  out=$(host_run "$host" "$root" "$project" "$P_URL" "$base" "$id" "$branch" "$P_CLONE" "$pr_num" "$skill" "$skill_flag" "$skill_dir" <<'EOF'
 set -e
-root=$1 name=$2 url=$3 base=$4 id=$5 branch=$6 clone=${7:-} pr=${8:-} skill=${9:-} skill_flag=${10:-0}
+root=$1 name=$2 url=$3 base=$4 id=$5 branch=$6 clone=$7 pr=$8 skill=$9 skill_flag=${10} skill_dir=${11}
 mkdir -p "$root/projects" "$root/worktrees" "$root/tasks/$id/inbox/handled"
 if [ -n "$clone" ]; then
   # The user's own checkout: never clone into it, only fetch and add a worktree.
@@ -244,23 +255,39 @@ if [ -z "$base" ]; then
 fi
 wt="$root/worktrees/$id"
 if [ -e "$wt" ]; then echo "worktree already exists: $wt" >&2; exit 4; fi
-# A review's skill: the user's own skill folders, then the project's base branch
-# (never the PR head, which could rewrite the skill that reviews it). Copied into
-# the task folder so the PR cannot change it and every agent reads one path.
+# Resolve skills before creating the worktree. Copy from the worker's own
+# skill folders or the fetched base, so worktree edits cannot change the skill.
 src=builtin
-if [ -n "$pr" ]; then
-  rm -rf "$root/tasks/$id/review-skill" "$root/tasks/$id/.skill"
+if [ -n "$skill_dir" ]; then
+  dest="$root/tasks/$id/$skill_dir"
+  tmp="$root/tasks/$id/.skill"
+  rm -rf "$dest" "$tmp"
   if [ -n "$skill" ]; then
     for d in "$HOME/.claude/skills/$skill" "$HOME/.agents/skills/$skill"; do
-      if [ -f "$d/SKILL.md" ]; then cp -RL "$d" "$root/tasks/$id/review-skill"; src=user; break; fi
+      if [ -f "$d/SKILL.md" ]; then cp -RL "$d" "$dest"; src=user; break; fi
     done
-    if [ "$src" = builtin ] && git -C "$clone" cat-file -e "origin/$base:.claude/skills/$skill/SKILL.md" 2>/dev/null; then
-      tmp="$root/tasks/$id/.skill"; mkdir -p "$tmp"
-      git -C "$clone" archive "origin/$base" ".claude/skills/$skill" | tar -x -C "$tmp"
-      mv "$tmp/.claude/skills/$skill" "$root/tasks/$id/review-skill"; rm -rf "$tmp"; src=project
+    ref="refs/remotes/origin/$base"
+    path=".claude/skills/$skill"
+    if [ "$src" = builtin ] && git -C "$clone" cat-file -e "$ref:$path/SKILL.md" 2>/dev/null; then
+      mkdir -p "$tmp"
+      (set -o pipefail; git -C "$clone" archive "$ref" "$path" | tar -x -C "$tmp")
+      if [ "$skill_dir" = pr-skill ]; then
+        links=$(find "$tmp/$path" -type l -print)
+        if [ ! -f "$tmp/$path/SKILL.md" ] || [ -n "$links" ]; then
+          rm -rf "$tmp"
+          printf '%s\n' "$base"
+          exit 7
+        fi
+      fi
+      mv "$tmp/$path" "$dest"; rm -rf "$tmp"; src=project
     fi
-    [ "$src" != builtin ] || [ "$skill_flag" != 1 ] || exit 6
+    if [ "$src" = builtin ] && [ "$skill_flag" = 1 ]; then
+      printf '%s\n' "$base"
+      exit 6
+    fi
   fi
+fi
+if [ -n "$pr" ]; then
   git -C "$clone" fetch -q origin "+refs/pull/$pr/head:refs/heads/$branch" >&2
   git -C "$clone" worktree add -q "$wt" "$branch" >&2
 else
@@ -270,16 +297,18 @@ fi
 printf '%s\n%s\n%s\n%s\n%s\n' "$base" "$(cd "$root" && pwd -P)" "$clone" "$(git -C "$wt" rev-parse HEAD)" "$src"
 EOF
 ) && rc=0 || rc=$?
-  [ "$rc" = 6 ] && die "review skill $rskill not found on $host (looked in ~/.claude/skills, ~/.agents/skills, and .claude/skills on origin/$base)"
+  [ "$rc" = 6 ] && die "$skill_label skill $skill not found on $host (looked in ~/.claude/skills, ~/.agents/skills, and .claude/skills on origin/$out)"
+  [ "$rc" = 7 ] && die "$skill_label skill $skill on origin/$out must contain a regular SKILL.md and have no symlinks"
   [ "$rc" = 0 ] || die "could not prepare the worktree on $host"
   # Use the physical root so paths match what `git rev-parse` reports (macOS /var -> /private/var).
   local clone head src
   base=$(printf '%s\n' "$out" | sed -n 1p); root=$(printf '%s\n' "$out" | sed -n 2p)
   clone=$(printf '%s\n' "$out" | sed -n 3p); head=$(printf '%s\n' "$out" | sed -n 4p); src=$(printf '%s\n' "$out" | sed -n 5p)
   wt="$root/worktrees/$id"; tdir="$root/tasks/$id"
-  if [ "$kind" = review ] && [ -n "$rskill" ] && [ "$src" = builtin ]; then
-    warn "review skill $rskill not found on $host; using the built-in review"
-    rskill=''
+  if [ -n "$skill" ] && [ "$src" = builtin ]; then
+    if [ "$kind" = review ]; then warn "review skill $skill not found on $host; using the built-in review"
+    else warn "PR-writing skill $skill not found on $host; using the built-in draft PR workflow"; fi
+    skill=''
   fi
 
   local meta; meta=$(meta_file "$id")
@@ -292,18 +321,26 @@ EOF
     printf 'clone=%s\n' "$clone"
     printf 'summary=%s\n' "$summary"
     # Never pr= for a review: that key is the task's own PR (lib/prs.sh).
-    [ "$kind" = review ] && printf 'review_pr=%s\nreview_state=%s\nreview_head=%s\nreview_skill=%s\nreview_skill_from=%s\n' "$pr_url" "$st" "$head" "$rskill" "$src"
+    [ "$kind" = review ] && printf 'review_pr=%s\nreview_state=%s\nreview_head=%s\nreview_skill=%s\nreview_skill_from=%s\n' "$pr_url" "$st" "$head" "$skill" "$src"
+    [ "$kind" = ship ] && printf 'pr_skill=%s\npr_skill_from=%s\n' "$skill" "$src"
     printf 'created=%s\nstate=starting\nspawn_pid=%s\nstatus_off=0\nrings=0\n' "$(now)" "$$"
   } > "$meta.tmp.$$" && mv "$meta.tmp.$$" "$meta" || die "could not write the task record"
 
   export TPL_ID=$id TPL_KIND=$kind TPL_PROJECT=$project TPL_BRANCH=$branch TPL_BASE=$base
   export TPL_WORKTREE=$wt TPL_TASK_DIR=$tdir TPL_STATUS="$tdir/status" TPL_INBOX="$tdir/inbox" TPL_MAX_PRS=$MAX_PRS
-  export TPL_TASK=$task TPL_PR_URL='' TPL_PR_NUMBER='' TPL_PR_HEAD='' TPL_PR_REPO='' TPL_PR_STATE='' TPL_REVIEW_HOW=''
+  export TPL_TASK=$task TPL_PR_URL='' TPL_PR_NUMBER='' TPL_PR_HEAD='' TPL_PR_REPO='' TPL_PR_STATE='' TPL_REVIEW_HOW='' TPL_PR_HOW=''
   if [ "$kind" = review ]; then
     export TPL_PR_URL=$pr_url TPL_PR_NUMBER=$pr_num TPL_PR_HEAD=$head TPL_PR_REPO=$pr_repo TPL_PR_STATE=$st
     if [ "$src" = builtin ]; then TPL_REVIEW_HOW=$(render_tpl "$MINION_ROOT/templates/review-how-builtin.md")
     else TPL_REVIEW_HOW=$(render_tpl "$MINION_ROOT/templates/review-how-skill.md"); fi
     export TPL_REVIEW_HOW
+  elif [ "$kind" = ship ]; then
+    if [ "$src" = builtin ]; then
+      TPL_PR_HOW='Use `gh pr create --draft`. Write a concise title and describe what changed, why, and how you verified it.'
+    else
+      TPL_PR_HOW="Read \`$tdir/pr-skill/SKILL.md\` and the resources it references in that folder. Use that copy of the skill to write and open each PR. Follow this brief for draft status, reporting, approval, and babysitting."
+    fi
+    export TPL_PR_HOW
   fi
   TPL_DOD=$(render_tpl "$MINION_ROOT/templates/dod-$kind.md"); export TPL_DOD
   TPL_INBOX_RULES=$(render_tpl "$MINION_ROOT/templates/inbox-$wmode.md"); export TPL_INBOX_RULES

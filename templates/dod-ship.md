@@ -3,7 +3,7 @@
 1. Implement the change in the worktree, following the project's own AGENTS.md / CLAUDE.md conventions. Keep the change to what the task asks.
 2. Run the relevant tests, type checks and linters locally. Fix what you broke.
 3. Review your own diff once before publishing: re-read every changed file in full, look for bugs, leftover debug code, missing docs, and anything outside the task. Fix what you find.
-4. Commit, push the branch (`git push -u origin {{BRANCH}}`), and open a draft PR against `{{BASE}}` with `gh pr create --draft`. Title: concise. Description: what and why, then how you verified it. Report `pr: <url>`. Every PR opens as a draft, in a series too, unless the task explicitly asks for a ready-for-review PR.
+4. Commit, push the branch (`git push -u origin {{BRANCH}}`), and open a draft PR against `{{BASE}}`. {{PR_HOW}} Report `pr: <url>`. Every PR opens as a draft, in a series too, unless the task explicitly asks for a ready-for-review PR.
 
 # One PR, or a series
 

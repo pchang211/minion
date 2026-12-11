@@ -25,9 +25,10 @@ minion - a supervisor agent that delegates software work to workers
 
 Setup
   minion init                         create MINION_HOME (default ~/.minion)
-  minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>|none]
+  minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>|none] [pr-skill=<skill>|none]
                                       clone=: add worktrees from an existing checkout on the host (e.g. clone=~/app)
                                       review=: the review skill for review tasks (default REVIEW_SKILL; none = built-in)
+                                      pr-skill=: the PR-writing skill for ship tasks (default PR_SKILL; none = built-in)
   minion project remove <name>        (refuses while an unfinished task uses it)
   minion host add <name> coder:<workspace>
   minion host remove <name>           (refuses while a project or unfinished task uses it)
@@ -60,7 +61,7 @@ Supervisor commands
   minion inbox                        print and acknowledge new supervisor messages
   minion spawn <id> --kind ship|research|review --project <p> --task <text>|--task-file <f>
                [--host <h>] [--agent claude|codex] [--model <m>] [--mode headless|interactive] [--base <branch>]
-               [--summary <text>] [--pr <url>] [--review-skill <name>|none]
+               [--summary <text>] [--pr <url>] [--review-skill <name>|none] [--pr-skill <name>|none]
                                       review: reviews an open or merged GitHub PR (--pr; --task is optional)
                                       --summary: 2-3 sentences the UIs show, set once (default: the
                                       start of the task text)
@@ -126,6 +127,7 @@ MAX_WORKERS=5                # spawn refuses beyond this many active workers
 MAX_PRS=5                    # PRs one ship task may split into (stacked or independent)
 WORKER_MODE=headless         # headless (one-shot turns; take over with `minion take`) or interactive
 REVIEW_SKILL=                # skill review tasks follow (a folder with SKILL.md); empty or none = built-in review; projects (review=) and `spawn --review-skill` override it
+PR_SKILL=                    # PR-writing skill for ship tasks; empty or none = built-in; projects (pr-skill=) and `spawn --pr-skill` override it
 TRUST_MINION_FOLDERS=1       # mark folders minion creates as trusted in claude/codex config
 AGENT_VIM=0                  # 1 keeps vim keybindings in agent sessions (doorbells assume insert mode)
 CLAUDE_FLAGS="--permission-mode auto"   # model-reviewed approvals; "--dangerously-skip-permissions" for full bypass
@@ -147,7 +149,7 @@ WEB_ENABLED=1                # 1 to start the local web page with `minion up`
 WEB_PORT=8787                # served on 127.0.0.1 only
 EOF
   [ -f "$MINION_HOME/secrets" ] || { printf '# SLACK_BOT_TOKEN=xoxb-...\n# SLACK_APP_TOKEN=xapp-...\n' > "$MINION_HOME/secrets"; chmod 600 "$MINION_HOME/secrets"; }
-  [ -f "$MINION_HOME/projects.conf" ] || printf '# <name> <git url> [default host|-] [base branch|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>]\n' > "$MINION_HOME/projects.conf"
+  [ -f "$MINION_HOME/projects.conf" ] || printf '# <name> <git url> [default host|-] [base branch|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>] [pr-skill=<skill>]\n' > "$MINION_HOME/projects.conf"
   [ -f "$MINION_HOME/hosts.conf" ] || printf '# <name> coder:<workspace>   ("local" is built in)\n' > "$MINION_HOME/hosts.conf"
   # The supervisor works in $SUP_DIR, not MINION_HOME: local worktrees live under
   # MINION_HOME/host, and agents load instruction files from parent folders.
@@ -162,7 +164,7 @@ EOF
 home_tilde() { case "$1" in "$HOME") echo "~" ;; "$HOME"/*) echo "~/${1#"$HOME"/}" ;; *) echo "$1" ;; esac; }
 
 cmd_project() {
-  local usage="usage: minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<name>] [clone=<existing checkout>] [review=<skill>|none]"
+  local usage="usage: minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<name>] [clone=<existing checkout>] [review=<skill>|none] [pr-skill=<skill>|none]"
   [ "${1:-}" = remove ] && { shift; cmd_project_remove "$@"; return; }
   [ "${1:-}" = add ] || die "$usage | minion project remove <name>"
   valid_id "${2:-}" && [ -n "${3:-}" ] || die "$usage"
@@ -175,6 +177,7 @@ cmd_project() {
       model=*) opts="$opts $tok" ;;
       clone=?*) opts="$opts clone=$(home_tilde "${tok#clone=}")" ;;
       review=?*) [ "${tok#review=}" = none ] || valid_skill_name "${tok#review=}" || die "bad review skill name ${tok#review=}"; opts="$opts $tok" ;;
+      pr-skill=?*) valid_skill_name "${tok#pr-skill=}" || die "bad PR-writing skill name ${tok#pr-skill=}"; opts="$opts $tok" ;;
       *=*) die "unknown project option $tok" ;;
       *) pos="$pos $tok" ;;
     esac

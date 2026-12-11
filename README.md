@@ -41,7 +41,7 @@ minion project add api git@github.com:org/api.git box   # ...as this project's d
 minion doctor                                        # check this machine and every host are ready
 ```
 
-Projects take more options (base branch, agent, model, an existing checkout, a review skill): see [Defaults and limits](#defaults-and-limits) and `minion help`. Workers run on this machine (`local`) unless a project or `spawn --host` names a host. A Coder workspace needs `tmux`, `git`, `gh` and the agent CLI, signed in; `minion doctor` checks each host and says what's missing.
+Projects take more options (base branch, agent, model, an existing checkout, PR-writing and review skills): see [Defaults and limits](#defaults-and-limits) and `minion help`. Workers run on this machine (`local`) unless a project or `spawn --host` names a host. A Coder workspace needs `tmux`, `git`, `gh` and the agent CLI, signed in; `minion doctor` checks each host and says what's missing.
 
 ### 4. Start it
 
@@ -128,6 +128,7 @@ In `~/.minion/config`:
 - `MAX_PRS=5`: a ship worker may split its task into up to this many PRs (stacked or independent), once the supervisor approves its plan.
 - `SUP_QUIET_SECS=15`: the supervisor's doorbell (a line typed into its pane) waits until you have not typed in its session for this long, so it never lands in a half-written message; the watcher rings as soon as you pause.
 - `PRUNE_DAYS=14`: `minion prune` deletes the records of tasks cleaned up at least this long ago (`--older-than <days>` overrides).
+- `PR_SKILL=` selects a [PR-writing skill](#writing-prs) for ship tasks. Leave it empty or set it to `none` for the built-in draft PR workflow.
 - `REVIEW_SKILL=`: the skill review tasks follow (see "Reviewing PRs"), e.g. `REVIEW_SKILL=review-pr`; empty (the default) or `none` for the built-in review.
 - `WORKER_MODE=headless`: workers run one non-interactive turn per message (`claude -p` / `codex exec`), shown live in their tmux session; `minion take <id>` switches one to an interactive session. `interactive` gives every worker a live TUI instead (per task: `spawn --mode`).
 
@@ -136,6 +137,20 @@ Per project, add `agent=` and `model=` when registering it, e.g. `minion project
 By default minion keeps its own clone of each project on each host (`projects/<name>` under the host's minion folder). If the repo is already checked out there, add `clone=<path>` to use that checkout instead, e.g. `minion project add app git@github.com:org/app.git box - clone='~/app'`. `~/` means the host's home. Worktrees still live in minion's folder, but their `minion/<id>` branches appear in that checkout, and each spawn fetches `origin` there.
 
 After a restart, `minion up` resumes the supervisor's conversation and restarts unfinished workers with theirs. `minion up --fresh` starts the supervisor over.
+
+## Writing PRs
+
+Ship workers open draft PRs using the built-in workflow by default. To use a skill such as [`write-pull-request`](.claude/skills/write-pull-request/SKILL.md), choose it at any of these levels, in order of precedence:
+
+1. For one ship task, pass `--pr-skill write-pull-request` to `minion spawn`.
+2. For a project, run `minion project add api git@github.com:org/api.git - - pr-skill=write-pull-request`. For an existing project, add `pr-skill=write-pull-request` to its line in `~/.minion/projects.conf`.
+3. For all projects by default, set `PR_SKILL=write-pull-request` in `~/.minion/config`.
+
+Use `none` at any level to select the built-in workflow. The worker follows the skill to write and open each PR. Draft status, status reports, checks, and merge approval follow the usual ship rules.
+
+A skill is a folder named with lowercase letters, digits, and hyphens, with a `SKILL.md` and any resources it uses. On the worker's host, minion checks `~/.claude/skills`, then `~/.agents/skills`, then the project's `.claude/skills` on the fetched base branch, and copies the selected folder into the task directory. For a Coder worker, install the folder on that workspace or commit it to the project's base branch. The example works from the Minion project's base branch once it is there. For other projects, copy the example folder into one of the worker's skill directories or check it into the project's base branch. Keep a checked-in skill and its resources free of symlinks.
+
+If an explicit `--pr-skill` can't be found, spawn fails. If a project or config default can't be found, spawn warns and uses the built-in workflow.
 
 ## Reviewing PRs
 
