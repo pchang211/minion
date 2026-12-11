@@ -15,12 +15,23 @@ poll_task_remote() {  # <id>
   rer_min=$(( (RERING_SECS + 59) / 60 ))
   host_run "$(meta_get "$id" host)" "$(tmux_session "minion-$id")" "$(meta_get "$id" task_dir)" "$(meta_get "$id" status_off)" "$rer_min" "$(tmux_pane "minion-$id")" <<'EOF'
 s=$1 tdir=$2 off=$3 mins=$4 pane=$5
+status=$tdir/status
 if tmux has-session -t "$s" 2>/dev/null; then echo "ALIVE 1"; else echo "ALIVE 0"; fi
 echo "HASH $(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum | cut -d' ' -f1)"
 echo "UNACKED $(find "$tdir/inbox" -maxdepth 1 -name '*.msg' -mmin +"$((mins - 1))" 2>/dev/null | wc -l | tr -d ' ')"
-size=$(wc -c < "$tdir/status" 2>/dev/null | tr -d ' '); echo "SIZE ${size:-0}"
+# Open both readers before counting so cleanup cannot cause a later open to fail.
+size=0
+if { exec 3< "$status" 4< "$status"; } 2>/dev/null; then
+  size=$(wc -c <&3) || exit 1
+  size=$(printf '%s' "$size" | tr -d ' ')
+elif [ -e "$status" ] || { [ -d "$tdir" ] && [ ! -x "$tdir" ]; }; then
+  printf 'cannot open worker status file: %s\n' "$status" >&2
+  exit 1
+fi
+[ -d "$tdir" ] || exit 0
+echo "SIZE $size"
 echo "---"
-[ "${size:-0}" -gt "$off" ] && tail -c +"$((off + 1))" "$tdir/status" | head -c "$((size - off))"
+[ "$size" -gt "$off" ] && tail -c +"$((off + 1))" <&4 | head -c "$((size - off))"
 exit 0
 EOF
 }
@@ -142,9 +153,12 @@ watch_task() {  # <id>
   hash=$(printf '%s\n' "$header" | sed -n 's/^HASH //p')
   unacked=$(printf '%s\n' "$header" | sed -n 's/^UNACKED //p')
   size=$(printf '%s\n' "$header" | sed -n 's/^SIZE //p')
+  # A poll with no SIZE lost the worker's runtime directory to cleanup.
+  [ -n "$size" ] || return 0
+  [ "$(meta_get "$id" archived)" = 1 ] && return 0
   off=$(meta_get "$id" status_off); t=$(now)
 
-  if [ -n "$size" ] && [ "$size" -gt "${off:-0}" ]; then
+  if [ "$size" -gt "${off:-0}" ]; then
     printf '%s\n' "$body" >> "$TASKS_DIR/$id/status"
     meta_set "$id" status_off "$size"
     while IFS= read -r line; do

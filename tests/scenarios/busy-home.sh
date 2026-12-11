@@ -48,6 +48,13 @@ check "closing the short local id leaves the longer id and the remote worker run
    remote_tmux has-session -t =minion-remote1 && "$M" peek px-long 20 | grep -q LONG-ONLY-MARK &&
    ! "$M" peek px 20 2>/dev/null | grep -q LONG-ONLY-MARK'
 
+# Reproduce a poll that selected the task before it was closed and now reaches
+# its host after the runtime directory has disappeared.
+rm -rf "$MINION_HOME/host/tasks/px"
+check "a poll already in flight skips a removed task without logging an error" \
+  'LIB watch_task px 2>"$T/poll.err" && [ ! -s "$T/poll.err" ] &&
+   grep -qx state=closed "$MINION_HOME/tasks/px/meta"'
+
 # An ended remote worker must be noticed and restarted on that same remote server.
 "$M" spawn remote2 --kind ship --project demo --host far --task "Restart me remotely" >/dev/null
 wait_for 15 'saw_report remote2 needs-decision'
