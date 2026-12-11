@@ -130,4 +130,83 @@ check "tui Ctrl-C and q in less come back and stop the tail" 'tmux capture-pane 
 tmux send-keys -t tuiless q
 wait_for 10 '! tmux has-session -t tuiless 2>/dev/null'
 
+# w and v print full URLs as visible text and as OSC 8 destinations.
+"$M" spawn rpt --kind research --project demo --task "What is the answer?" >/dev/null
+wait_for 15 'grep -q "\[rpt\] done" "$MINION_HOME/sup-received.log"'
+enable_web
+link_pane() {
+  tmux new-session -d -s tuireport -x 100 -y 24 "$(printf '%q ' "$M") tui"
+  wait_for 10 'tmux capture-pane -p -t tuireport | grep -q "rpt "'
+}
+select_research() {
+  local i
+  i=$("$M" status --json | jq 'map(.id) | index("rpt")')
+  for _ in $(seq 0 "$i"); do tmux send-keys -t tuireport j; done
+  wait_for 10 'tmux capture-pane -p -t tuireport | grep -q "v show link"'
+}
+show_link() {
+  local key=$1 log="$T/$2.tty"
+  tmux pipe-pane -t tuireport "cat > $(printf '%q' "$log")"
+  tmux send-keys -t tuireport "$key"
+  wait_for 5 'grep -q "Press Enter to go back" "$log" 2>/dev/null'
+  tmux pipe-pane -t tuireport
+}
+link_visible() {
+  local url=$1 log=$2
+  tmux capture-pane -p -J -t tuireport | grep -Fxq "$url" &&
+    grep -Fq "$(printf '\033]8;;%s\033\\%s\033]8;;\033\\' "$url" "$url")" "$log"
+}
+link_pane
+check "tui lists w web UI and leaves the sign-in token undisclosed on startup" '
+  tmux capture-pane -p -t tuireport | grep -q "w web UI" &&
+  ! tmux capture-pane -p -t tuireport | grep -Fq "?t=" &&
+  [ ! -e "$MINION_HOME/state/web.token" ]'
+show_link w web-default
+check "tui w on the supervisor shows a clickable and copyable sign-in link" '
+  [ -s "$MINION_HOME/state/web.token" ] &&
+  link_visible "$("$M" web --url)" "$T/web-default.tty"'
+tmux send-keys -t tuireport Enter
+wait_for 5 'tmux capture-pane -p -t tuireport | grep -q "w web UI"'
+check "tui hides the sign-in link again on Enter" '! tmux capture-pane -p -t tuireport | grep -Fq "?t="'
+select_research
+show_link v report-default
+check "tui v shows a clickable and copyable report URL using WEB_PORT" 'link_visible "$W/report/rpt" "$T/report-default.tty"'
+tmux send-keys -t tuireport Enter
+wait_for 5 'tmux capture-pane -p -t tuireport | grep -q "v show link"'
+check "tui Enter returns from the report link to the selected research task" 'tmux capture-pane -p -t tuireport | grep -q "v show link"'
+tmux send-keys -t tuireport d
+wait_for 5 'tmux capture-pane -p -t tuireport | grep -q "saved .*rpt-report.md"'
+check "tui d still saves the markdown report" 'grep -q "Answer: 42" "$HOME/Downloads/rpt-report.md"'
+tmux send-keys -t tuireport q
+wait_for 10 '! tmux has-session -t tuireport 2>/dev/null'
+LOCAL_PORT=9888
+[ "$PORT" != "$LOCAL_PORT" ] || LOCAL_PORT=9889
+FORWARDED="http://127.0.0.1:$LOCAL_PORT"
+printf 'WEB_BASE_URL="%s/"\n' "$FORWARDED" >> "$MINION_HOME/config"
+link_pane
+select_research
+show_link w web-custom
+SIGNED_URL=$(tmux capture-pane -p -J -t tuireport | grep -F "$FORWARDED/?t=")
+check "tui w also works on a task and uses the forwarded port for sign-in" '
+  [ "$SIGNED_URL" = "$FORWARDED/?t=$(cat "$MINION_HOME/state/web.token")" ] &&
+  link_visible "$SIGNED_URL" "$T/web-custom.tty"'
+tmux send-keys -t tuireport Enter
+wait_for 5 'tmux capture-pane -p -t tuireport | grep -q "v show link"'
+show_link v report-custom
+REPORT_URL=$(tmux capture-pane -p -J -t tuireport | grep -F "$FORWARDED/report/")
+check "tui v uses the forwarded port without revealing sign-in details" '
+  [ "$REPORT_URL" = "$FORWARDED/report/rpt" ] &&
+  link_visible "$REPORT_URL" "$T/report-custom.tty" &&
+  ! tmux capture-pane -p -t tuireport | grep -Fq "?t=" &&
+  ! grep -Fq "?t=" "$T/report-custom.tty"'
+tmux kill-session -t tuireport
+
+# Connect these browser-facing URLs to the test web server as a port forward would.
+tmux new-session -d -s reportweb "$(printf '%q ' "$M") web"
+forwarded() { curl --connect-to "127.0.0.1:$LOCAL_PORT:127.0.0.1:$PORT" "$@"; }
+wait_for 10 'forwarded -fsS -L -c "$T/report-jar" -o /dev/null "$SIGNED_URL" 2>/dev/null'
+check "the TUI sign-in link opens the web UI and its session unlocks the report link" '
+  forwarded -fsS -b "$T/report-jar" "$SIGNED_URL" -L | grep -q "<title>minion</title>" &&
+  forwarded -fsS -b "$T/report-jar" "$REPORT_URL" | grep -q "Answer: 42"'
+
 finish

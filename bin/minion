@@ -147,6 +147,7 @@ SLACK_DM_KINDS=review        # task kinds that also message you in your Slack DM
 SLACK_PYTHON=python3         # interpreter with slack_sdk installed
 WEB_ENABLED=1                # 1 to start the local web page with `minion up`
 WEB_PORT=8787                # served on 127.0.0.1 only
+WEB_BASE_URL=                # browser base for TUI web links; empty = http://127.0.0.1:$WEB_PORT
 EOF
   [ -f "$MINION_HOME/secrets" ] || { printf '# SLACK_BOT_TOKEN=xoxb-...\n# SLACK_APP_TOKEN=xapp-...\n' > "$MINION_HOME/secrets"; chmod 600 "$MINION_HOME/secrets"; }
   [ -f "$MINION_HOME/projects.conf" ] || printf '# <name> <git url> [default host|-] [base branch|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>] [pr-skill=<skill>]\n' > "$MINION_HOME/projects.conf"
@@ -319,7 +320,8 @@ cmd_web() {
 cmd_tui() {
   need python3
   [ -t 1 ] || die "minion tui needs a terminal"
-  MINION_BIN="$MINION_ROOT/bin/minion" exec python3 -I "$MINION_ROOT/tui/tui.py"
+  MINION_BIN="$MINION_ROOT/bin/minion" WEB_BASE_URL="${WEB_BASE_URL:-http://127.0.0.1:$WEB_PORT}" \
+    exec python3 -I "$MINION_ROOT/tui/tui.py"
 }
 
 cmd_down() {
