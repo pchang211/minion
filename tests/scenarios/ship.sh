@@ -40,6 +40,7 @@ check "brief rendered with no leftover placeholders except the task's own text" 
   '! grep -v "{{thing}}" "$MINION_HOME/tasks/t1/brief.md" | grep -q "{{"'
 check "worktree on its own branch" '[ "$(git -C "$MINION_HOME/host/worktrees/t1" branch --show-current)" = minion/t1 ]'
 check "a ship brief opens PRs as drafts and knows how to mark one ready" 'grep -qF "gh pr create --draft" "$MINION_HOME/tasks/t1/brief.md" && grep -qF "gh pr ready <url>" "$MINION_HOME/tasks/t1/brief.md"'
+check "with no PR-writing skill configured, ship uses the built-in workflow silently" 'grep -qx pr_skill_from=builtin "$MINION_HOME/tasks/t1/meta" && grep -q "^PR_SKILL= " "$MINION_HOME/config" && [ ! -e "$MINION_HOME/host/tasks/t1/pr-skill" ]'
 check "a brief asks for plain-English reports, with examples, and keeps the fixed formats" 'B=$MINION_HOME/tasks/t1/brief.md; grep -q "Write every report for the user, in plain English" "$B" && grep -qF "write \`paused: one test failed" "$B" && grep -qF "\`pr: <full PR url>\`" "$B" && grep -qF "needs-decision: split plan: <n> PRs" "$B" && grep -qF "paused: draft PR is green; waiting for the user to mark it ready: <url>" "$B"'
 wait_for 15 'grep -q "\[t1\] needs-decision: which color" "$MINION_HOME/sup-received.log" 2>/dev/null'
 check "worker question reached the supervisor" 'grep -q "\[t1\] needs-decision: which color" "$MINION_HOME/sup-received.log"'
@@ -161,5 +162,64 @@ wait "$spawn_job" 2>/dev/null || true
 LIB watch_task slowstart
 check "watcher recovers a starting worker after its spawn exits" 'grep -qx auto_resumes=1 "$START_META" && tmux has-session -t =minion-slowstart'
 "$M" done slowstart --discard >/dev/null
+
+# PR-writing skills: install one on the worker host and commit the project
+# skill to a separate base, then change the checked-out copy on that host.
+"$M" done t3 --discard >/dev/null
+"$M" done t5 --discard >/dev/null
+mkdir -p "$HOME/.agents/skills/writer" "$HOME/.claude/skills/writer"
+echo "agents writer" > "$HOME/.agents/skills/writer/SKILL.md"
+echo "claude writer" > "$HOME/.claude/skills/writer/SKILL.md"
+echo "PR body template" > "$HOME/.claude/skills/writer/body.md"
+git clone -q "$T/origin.git" "$T/pscheckout"
+git -C "$T/pscheckout" checkout -q -b release
+PS_BASE="$T/pscheckout/.claude/skills/base-writer"
+mkdir -p "$PS_BASE" "$T/pscheckout/.claude/skills/linked-writer"
+echo "release writer" > "$PS_BASE/SKILL.md"
+echo "release template" > "$PS_BASE/body.md"
+echo "linked writer" > "$T/pscheckout/.claude/skills/linked-writer/SKILL.md"
+ln -s ../base-writer/body.md "$T/pscheckout/.claude/skills/linked-writer/body.md"
+git -C "$T/pscheckout" add .claude
+git -C "$T/pscheckout" commit -qm "Add release skills"
+git -C "$T/pscheckout" push -q origin release
+echo "local worktree edit" > "$PS_BASE/SKILL.md"
+
+echo "PR_SKILL=writer" >> "$MINION_HOME/config"
+"$M" project add ps-base "file://$T/origin.git" - release clone="$T/pscheckout" pr-skill=base-writer >/dev/null
+"$M" project add ps-off "file://$T/origin.git" pr-skill=none >/dev/null
+"$M" project add ps-missing "file://$T/origin.git" pr-skill=missing >/dev/null
+
+PS() { "$M" spawn "$1" --task "Open a PR." "${@:2}" 2>&1; }
+PSMETA() { grep -qx "$2" "$MINION_HOME/tasks/$1/meta"; }
+PSDIR="$MINION_HOME/host/tasks"
+
+check "only ship tasks accept a PR-writing skill override" 'PS ps-bad --kind research --project demo --pr-skill none | grep -q -- "--pr-skill is only for --kind ship"'
+check "project and task PR-writing skill names reject paths" '"$M" project add ps-bad "file://$T/origin.git" pr-skill=a/../b 2>&1 | grep -q "bad PR-writing skill name" && PS ps-bad --project demo --pr-skill a/../b | grep -q "bad PR-writing skill name"'
+check "a missing explicit PR-writing skill stops before creating a task or worktree" 'PS ps-bad --project demo --pr-skill missing | grep -q "PR-writing skill missing not found on local .*origin/main" && [ ! -e "$MINION_HOME/tasks/ps-bad" ] && [ ! -e "$MINION_HOME/host/worktrees/ps-bad" ]'
+check "repository PR-writing skills cannot link to files outside their copy" 'PS ps-bad --project ps-base --pr-skill linked-writer | grep -q "must contain a regular SKILL.md and have no symlinks" && [ ! -e "$PSDIR/ps-bad/pr-skill" ]'
+
+PS ps-config --project demo >/dev/null
+check "the config PR-writing skill uses the first host folder and copies its resources" 'PSMETA ps-config pr_skill=writer && PSMETA ps-config pr_skill_from=user && grep -qx "claude writer" "$PSDIR/ps-config/pr-skill/SKILL.md" && grep -qx "PR body template" "$PSDIR/ps-config/pr-skill/body.md"'
+"$M" done ps-config --discard >/dev/null
+
+PS ps-project --project ps-base >/dev/null
+check "the project skill overrides config and comes from the fetched base" 'PSMETA ps-project pr_skill=base-writer && PSMETA ps-project pr_skill_from=project && grep -qx "release writer" "$PSDIR/ps-project/pr-skill/SKILL.md" && grep -qx "release template" "$PSDIR/ps-project/pr-skill/body.md"'
+echo "worktree skill edit" > "$MINION_HOME/host/worktrees/ps-project/.claude/skills/base-writer/SKILL.md"
+check "the worker brief uses its copy and preserves draft and watcher instructions" 'B="$PSDIR/ps-project/brief.md"; grep -qF "$PSDIR/ps-project/pr-skill/SKILL.md" "$B" && grep -qF "Every PR opens as a draft" "$B" && grep -qF "gh pr ready <url>" "$B" && grep -qx "release writer" "$PSDIR/ps-project/pr-skill/SKILL.md"'
+"$M" done ps-project --discard >/dev/null
+
+rm -rf "$HOME/.claude/skills/writer"
+PS ps-flag --project ps-base --pr-skill writer >/dev/null
+check "the task skill overrides the project and can come from the agents folder" 'PSMETA ps-flag pr_skill=writer && grep -qx "agents writer" "$PSDIR/ps-flag/pr-skill/SKILL.md"'
+"$M" done ps-flag --discard >/dev/null
+
+PS ps-none --project ps-base --pr-skill none >/dev/null
+PS ps-project-none --project ps-off >/dev/null
+check "none at task or project level overrides a default skill" 'PSMETA ps-none pr_skill_from=builtin && PSMETA ps-project-none pr_skill_from=builtin && grep -qF "gh pr create --draft" "$PSDIR/ps-none/brief.md" && [ ! -e "$PSDIR/ps-none/pr-skill" ]'
+"$M" done ps-none --discard >/dev/null
+"$M" done ps-project-none --discard >/dev/null
+
+PS ps-fallback --project ps-missing > "$T/ps.out"
+check "a missing project default warns and falls back to the built-in draft workflow" 'grep -q "using the built-in draft PR workflow" "$T/ps.out" && PSMETA ps-fallback pr_skill_from=builtin && grep -qF "gh pr create --draft" "$PSDIR/ps-fallback/brief.md" && [ ! -e "$PSDIR/ps-fallback/pr-skill" ]'
 
 finish

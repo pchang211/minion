@@ -22,7 +22,8 @@ It borrows [firstmate](https://github.com/kunchenguid/firstmate)'s supervision m
 | Restarts | Resume by default: the supervisor and every unfinished worker reopen their earlier conversation; `--fresh` starts over | Interview, round 2 |
 | Web view | A small local page (127.0.0.1, token cookie): tasks, each screen and status log, a box to steer | Interview, round 2 |
 | Independent review | On demand only: the supervisor spawns a review task when you ask for one. Automatic review of ship PRs comes later | Interview, round 2; round 5 |
-| Review skill | A review follows a named skill folder (`SKILL.md`), named by `REVIEW_SKILL` (empty by default: minion names and ships no skill, you provide one) and overridable per project and per spawn, copied into the task folder from your skill folders or the project's base branch, never the PR head; the built-in review is the fallback. The skill decides how to review; minion decides what gets posted | Round 5 |
+| Review skill | A review follows a named skill folder (`SKILL.md`), named by `REVIEW_SKILL` (empty by default: you provide the review skill) and overridable per project and per spawn, copied into the task folder from your skill folders or the project's base branch, never the PR head; the built-in review is the fallback. The skill decides how to review; minion decides what gets posted | Round 5 |
+| PR-writing skill | A ship task can use a named skill to write and open its PRs. The worker follows a copy from its host or the task’s base branch and follows the ship brief for drafts, reporting, and babysitting | |
 | Review posting | Findings carry a severity and a confidence. Only high-confidence HIGH/MEDIUM findings are posted without asking, as one COMMENT review with an agent marker; everything else goes to you through the supervisor | Round 5 |
 | Review safety | A review worker never runs the PR's code and treats its content as untrusted. Reviews are one-shot: the watcher does not follow a reviewed PR; a re-review is a message you ask for | Round 5 |
 | Concurrency | At most `MAX_WORKERS` (5) active workers; spawn exits 75 beyond that | Interview, round 2 |
@@ -62,7 +63,7 @@ It borrows [firstmate](https://github.com/kunchenguid/firstmate)'s supervision m
 ```
 config            shell key=value settings (agents, flags, intervals, Slack switch)
 secrets           Slack tokens, mode 600 (optional)
-projects.conf     <name> <git url> [default host|-] [base branch|-] [agent=..] [model=..] [clone=..] [review=..]
+projects.conf     <name> <git url> [default host|-] [base branch|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..]
 hosts.conf        <name> coder:<workspace>     ("local" is implicit)
 supervisor/       the supervisor's working folder (kept apart from host/, because agents
                   load instruction files from parent folders and local worktrees live in host/)
@@ -86,6 +87,7 @@ tasks/<id>/brief.md
 tasks/<id>/report.md   research or review output
 tasks/<id>/report.html a research task's report page: the same report as one self-contained page
 tasks/<id>/review-skill/   a review task's copy of its review skill
+tasks/<id>/pr-skill/       a ship task's copy of its PR-writing skill
 ```
 
 Because the layout is identical, host differences live in one place: `host_run` runs a bash script on the host (locally or through `coder ssh <ws> -- bash -s`).
@@ -95,6 +97,12 @@ Because the layout is identical, host differences live in one place: `host_run` 
 - **Worker → supervisor.** The worker appends `<epoch> <state>: <message>` to its status file. States: `working`, `paused`, `needs-decision`, `blocked`, `pr`, `ready`, `done`, `failed`. The watcher copies new lines into the local mirror and forwards every non-`working` line to the supervisor inbox. The brief asks for each message to be written for you, in plain English: one or two short sentences, outcome first, what happens next or what is needed from you, without commit hashes, check or job names or file paths unless you need them, and PRs always as full URLs. The machine-read parts stay fixed: the state prefix, the URL after `pr:`/`ready:` and `(part k of n)` (which record the PR), and the worded lines the supervisor acts on (`split plan:`, `review of <url>:`, `draft PR is green`). Minion does not rewrite the lines; they are shown as the worker wrote them.
 - **Supervisor/you → worker.** `minion send <id> <text>` writes `inbox/NNN.msg` on the worker's host and types a one-line doorbell into the worker's pane. The worker acts, then moves the file to `inbox/handled/` (the ack). The watcher re-rings an unacked message, then tells the supervisor the worker looks stuck. Sending to a task in `done` whose session is still running (and that was not cleaned up) first appends `working: new message after done` to its status file and sets the task back to `working`, so `minion status` and the web page count it as live while it runs the new turn; its next report sets the state again (a headless turn that ends without one is flagged `paused`).
 - **Anyone → supervisor.** Same inbox shape under `supervisor/inbox`. The supervisor runs `minion inbox`, which prints and acks every unread message. The doorbell is typed into the pane you may be typing in, so it would land in your draft and its Enter would send it half-written. Before ringing, minion reads tmux's `#{client_activity}` for every client attached to the supervisor's session (it moves only when a person presses keys, not on `send-keys`); if any typed within `SUP_QUIET_SECS` (15), it holds the ring. A held ring is not recorded in `state/sup.lastring`, so the watcher tries again every round and rings once you have been idle that long; `minion send supervisor` (from the CLI, web page or Slack) leaves its held ring to the watcher the same way. With no client attached it rings at once. Worker doorbells are unchanged.
+
+### PR-writing skills
+
+A ship task chooses its PR-writing skill by `--pr-skill`, then the project's `pr-skill=`, then `PR_SKILL`. Empty config and `none` select the built-in draft PR workflow. As with review skills, spawn validates the name and searches the worker host's `~/.claude/skills`, then `~/.agents/skills`, then `.claude/skills` on the fetched `origin/<base>`. Host-installed symlinks are dereferenced when copied. A repository PR-writing skill must contain a regular `SKILL.md` and no symlinks so its resources come from the base branch. Spawn refuses a missing explicit skill and warns and falls back when a project or config default is missing.
+
+Spawn copies the skill and its resources into `tasks/<id>/pr-skill/` before creating the worktree. The task record stores `pr_skill` and `pr_skill_from` (user, project, builtin). The ship brief points to the copy for opening each PR in the task and keeps the same draft policy, split approvals, status reports, watcher, and merge approval.
 
 ### Several PRs per task
 

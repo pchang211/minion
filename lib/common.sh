@@ -31,6 +31,7 @@ MAX_PRS=5                    # PRs one ship task may split into
 TRUST_MINION_FOLDERS=1
 WORKER_MODE=headless         # headless: one-shot turns (claude -p / codex exec); interactive: a live TUI
 REVIEW_SKILL=                # skill review tasks follow (empty or none = the built-in review)
+PR_SKILL=                    # PR-writing skill for ship tasks (empty or none = built-in)
 AGENT_VIM=0                  # 1 keeps your vim keybindings in minion's agent sessions
 CLAUDE_FLAGS="--permission-mode auto"   # model-reviewed approvals; "--dangerously-skip-permissions" for full bypass
 CODEX_FLAGS="--dangerously-bypass-approvals-and-sandbox"
