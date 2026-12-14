@@ -188,6 +188,15 @@ Each headless worker still lives in its tmux session (so `attach`, `peek`, the w
 - **Restarts.** If the session dies mid-turn, the restarted runner resumes the conversation with an "interrupted, continue" turn; if it was idle, it just waits for messages.
 - What it no longer does: you can't type into a turn that is running (the price of headless). `--mode interactive` (or `WORKER_MODE=interactive`) gives a worker a live TUI as before.
 
+### Task usage
+
+The TUI shows reported token totals, context samples, headless turns, and inbox deliveries in the selected task's details. Use `minion status --json --all` to compare tasks, including closed ones, or `MINION_ALL=1 minion tui` to browse them. `usage.observed_at` is the Unix time of the aggregate. Coder hosts return the same aggregate through the live-state cache. `minion done` saves a copy with the task record so closed-task usage is readable even when the worker host is unavailable, until the task record is pruned.
+
+- Token totals sum one terminal usage record per numbered headless invocation. Codex uses `turn.completed.usage`. Claude uses the per-turn main-loop `result.usage` and combines uncached input, cache reads and cache writes for inclusive input. Cache reads and writes are subsets of input. Claude's session-wide `modelUsage` is excluded. `turns` counts starts, including retries and interrupted turns. `token_turns` counts turns with both input and output. Totals sum the available fields independently, and JSON null means unavailable.
+- For Codex, the runner reads the thread's native token-count events appended during each headless invocation. It records the latest reported context, the largest sample and the reported model window. The latest sample can be from an earlier turn, as indicated by `context_sample_turn`. Older turns can contribute totals from their saved output even if they have no context samples. Claude's stream has no directly reported context occupancy here. Interactive sessions and take-overs are outside token and turn coverage.
+- Inbox deliveries count distinct files placed in a worker's inbox, including queued and acknowledged files. Sends, decisions and edits count as steering. Automatic PR notifications count as watcher deliveries. Older untagged files count as unknown. This measures placement in the inbox. It cannot verify that the agent read or acted on a file, and it cannot see direct typing into an agent. The runner counts observed brief and recovery turns separately.
+- A retry or reopen keeps the task's existing turn numbers and inbox files. Usage is rebuilt from those records, and a live aggregate replaces the archived snapshot when available. Only numbers and metric labels are stored in usage records.
+
 ### Restarts and resume
 
 - Claude sessions start with a fixed `--session-id`; `minion` resumes them with `claude --resume <id>`. Codex sessions are resumed with `codex resume --last` run in the same folder (each worker has its own worktree, the supervisor uses `MINION_HOME`).

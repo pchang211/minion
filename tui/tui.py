@@ -456,6 +456,40 @@ def take_tag(task, long=False):
     return text, take == "live"
 
 
+def usage_lines(usage):
+    if not usage:
+        return [("Usage:", None, "unavailable")]
+
+    def value(key):
+        n = usage.get(key)
+        return f"{n:,}" if n is not None else "unavailable"
+
+    scope = "headless turns"
+    if usage.get("turns") is not None:
+        scope = f"tokens reported for {value('token_turns')}/{value('turns')} headless turns"
+    lines = [
+        ("Usage:", None, f"{value('input_tokens')} in · {value('output_tokens')} out ({scope})"),
+        ("Cache:", None, f"{value('cache_read_input_tokens')} read · {value('cache_write_input_tokens')} written"),
+    ]
+    context = f"{value('context_latest_tokens')} latest"
+    if usage.get("context_sample_turn") not in (None, usage.get("turns")):
+        context += f" (turn {value('context_sample_turn')})"
+    context += f" · {value('context_peak_tokens')} peak"
+    if usage.get("context_window_tokens") is not None:
+        context += f" · {value('context_window_tokens')} reported window"
+    lines.append(("Context:", None, context))
+    deliveries = usage.get("inbox_deliveries")
+    if deliveries is None:
+        inbox = "inbox deliveries unavailable"
+    else:
+        inbox = (f"inbox deliveries: {deliveries['steering']:,} steering · "
+                 f"{deliveries['watcher']:,} watcher · {deliveries['unknown']:,} unknown")
+    lines.append(("Messages:", None, inbox))
+    if usage.get("system_turns_observed") is not None:
+        lines.append(("", None, f"{value('system_turns_observed')} observed system turns"))
+    return lines
+
+
 def fact_lines(task, transport, turn="", emoji=False):
     """The detail pane's facts, one per line: (label, where for an icon or None, text)."""
     kind = kind_of(task)
@@ -465,6 +499,8 @@ def fact_lines(task, transport, turn="", emoji=False):
             ("Type:", kind if kind in KIND_ICONS else None, TYPES.get(kind, kind)),
             ("Project:", None, task.get("project", "?")),
             ("Agent:", None, agent_mark(task.get("agent"), emoji) + agent_text(task))]
+    if "usage" in task:
+        out += usage_lines(task["usage"])
     if kind == "review":
         out.append(("Reviews:", None, task.get("review_pr") or "?"))
         out.append(("Report:", None, "d download (markdown)"))

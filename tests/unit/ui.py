@@ -121,6 +121,19 @@ t("tui m: sends with minion send <id> - (text on stdin)", tui.send_argv("a1", "/
 t("tui facts: the summary comes first, wrapped like any fact; none for older tasks", tui.fact_lines({"summary": "Fix it. Done when green.", "host": "local"}, "local")[:2] == [("Summary:", None, "Fix it. Done when green."), ("Runs on:", "local", "local (this machine)")]
   and tui.fact_lines({"host": "local"}, "local")[0][0] == "Runs on:")
 cjk = "日本語のテキストは二列を使います。" * 5
+usage = {
+    "turns": 3, "token_turns": 2, "input_tokens": 1200, "output_tokens": 10,
+    "cache_read_input_tokens": 0, "context_latest_tokens": 100,
+    "context_peak_tokens": 200, "context_window_tokens": 4000,
+    "inbox_deliveries": {"steering": 1, "watcher": 2, "unknown": 3},
+}
+t("tui usage labels partial coverage, zero cache, the reported window and inbox deliveries",
+  tui.usage_lines(usage) == [
+      ("Usage:", None, "1,200 in · 10 out (tokens reported for 2/3 headless turns)"),
+      ("Cache:", None, "0 read · unavailable written"),
+      ("Context:", None, "100 latest · 200 peak · 4,000 reported window"),
+      ("Messages:", None, "inbox deliveries: 1 steering · 2 watcher · 3 unknown"),
+  ])
 t("tui wraps by terminal columns: wide characters count two, nothing is lost", all(tui.text_width(l) <= 20 for l in tui.wrap(cjk, 20)) and "".join(tui.wrap(cjk, 20)) == cjk
   and tui.wrap("ab cd " * 5, 10) == ["ab cd ab", "cd ab cd", "ab cd ab", "cd"])
 mixed = "I 🔬 looked at 🚢🚢🚢 and " + "x" * 50 + " then 長い状態の行です"

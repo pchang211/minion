@@ -56,10 +56,11 @@ worker_doorbell() {  # <id>
 }
 
 # Message for a worker: write on the worker's host, then ring.
-worker_post() {  # <id> <text>
-  local id=$1 host inbox
+worker_post() {  # <id> <text> <steering|watcher>
+  local id=$1 host inbox name
   host=$(meta_get "$id" host); inbox=$(worker_inbox_dir "$id")
-  printf '%s\n' "$2" | host_write "$host" "$inbox/$(msg_name)" || die "could not write to $id's inbox on $host"
+  name="$(now)-$(new_uuid)-$3.msg"
+  printf '%s\n' "$2" | host_write "$host" "$inbox/$name" atomic || die "could not write to $id's inbox on $host"
   meta_set "$id" rings 0
   log "worker $id <- $(printf '%s' "$2" | head -n 1 | cut -c1-160)"
   worker_doorbell "$id" || warn "$id: message saved, but its session is not running (doorbell not delivered)"

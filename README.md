@@ -122,6 +122,8 @@ The output view opens at the end and follows new output: `Ctrl-C` stops followin
 
 Use `w` to sign in to the Minion web UI in your browser before opening a report link with `v`. Report links use your browser session and carry no sign-in token. Over SSH and tmux, both actions show a full URL you can copy when terminal hyperlinks are unavailable.
 
+Select a task in the TUI to see its reported token totals, context samples, headless turns, and inbox deliveries. For comparisons across completed tasks, use `minion status --json --all` or browse them with `MINION_ALL=1 minion tui`. See [task usage](docs/design.md#task-usage) for what each backend reports.
+
 ## Defaults and limits
 
 In `~/.minion/config`:
