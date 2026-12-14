@@ -30,6 +30,7 @@
   h2 { font-size:15px; margin:0 0 4px; overflow-wrap:anywhere; }
   .facts { color:var(--muted); font-size:12px; margin-bottom:8px; word-break:break-all; }
   .facts a { color:var(--accent); }
+  .usage { color:var(--muted); font-size:12px; margin-bottom:8px; }
   .about { margin:0 0 8px; max-width:70em; }
   code.cmd { display:inline-block; background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:1px 6px; font-size:12px; user-select:all; }
   pre.screen { background:var(--term); color:var(--termfg); padding:10px; border-radius:6px; font:12px/1.35 ui-monospace, Menlo, monospace; max-height:55vh; overflow:auto; white-space:pre-wrap; word-break:break-word; }
@@ -164,6 +165,29 @@ function modeText(t) {
   if (t.take === "editing") return `Mode: headless (on hold: minion edit)${plus}`;
   return "Mode: headless";
 }
+
+function showUsage(el, usage) {
+  const row = (label, text) => $("div", {}, $("strong", { textContent: label }), ": ", text);
+  if (!usage) {
+    el.replaceChildren(row("Usage", "unavailable"));
+    return;
+  }
+  const count = n => Number.isFinite(n) ? n.toLocaleString() : "unavailable";
+  const { turns, token_turns, context_sample_turn, inbox_deliveries: inbox } = usage;
+  const coverage = turns == null
+    ? "headless turns unavailable"
+    : `tokens reported for ${count(token_turns)}/${count(turns)} headless turns`;
+  const sample = context_sample_turn != null && context_sample_turn !== turns
+    ? ` (sampled in turn ${count(context_sample_turn)})` : "";
+  el.replaceChildren(
+    row("Usage", `${count(usage.input_tokens)} input · ${count(usage.output_tokens)} output tokens · ${coverage}`),
+    row("Cache", `${count(usage.cache_read_input_tokens)} read · ${count(usage.cache_write_input_tokens)} written`),
+    row("Context", `${count(usage.context_latest_tokens)} latest${sample} · ${count(usage.context_peak_tokens)} peak · ${count(usage.context_window_tokens)} reported window`),
+    row("Inbox deliveries", inbox ? `${count(inbox.steering)} steering · ${count(inbox.watcher)} watcher · ${count(inbox.unknown)} unknown` : "unavailable"),
+    row("Observed system turns", count(usage.system_turns_observed))
+  );
+}
+
 // The take-over as a pill (list and header): TAKEN OVER (filled), or take-over
 // pending / on hold for an edit (outlined), with the messages waiting.
 const TAKES = {
@@ -230,6 +254,7 @@ function buildPanel(tasks) {
   const t = tasks.find(x => x.id === selected) || {};
   const isSup = selected === "supervisor", headless = !isSup && t.mode === "headless";
   const title = $("h2"), about = $("p", { className: "about" }), facts = $("div", { className: "facts" }), who = $("div", { className: "facts" }), mode = $("div", { className: "facts" }), attach = $("div", { className: "facts" });
+  const usage = isSup ? "" : $("div", { className: "usage" });
   const box = $("textarea", { placeholder: isSup ? "Message the supervisor…" : `Message ${selected}; it runs as the worker's next turn…` });
   const note = $("div", { className: "note" });
   const form = $("form", {}, box, $("button", { type: "submit", textContent: "Send" }));
@@ -247,7 +272,7 @@ function buildPanel(tasks) {
     if (r.ok) box.value = "";
   };
   box.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
-  const p = { id: selected, title, about, facts, who, mode, attach, screen, chat, live, log, fresh: true, headless, view: headless ? "transcript" : "screen" };
+  const p = { id: selected, title, about, facts, who, mode, usage, attach, screen, chat, live, log, fresh: true, headless, view: headless ? "transcript" : "screen" };
   // The supervisor's box is always open (that's how you talk to it); a worker's opens on request.
   let steer;
   if (isSup) steer = $("div", {}, form, note);
@@ -297,7 +322,7 @@ function buildPanel(tasks) {
     };
     p.closeBtn = closeBtn; p.discardBtn = discardBtn;
   }
-  sec.replaceChildren(title, about, facts, who, mode, attach, actions, steer, tabs, view, logTitle, log);
+  sec.replaceChildren(title, about, facts, who, mode, usage, attach, actions, steer, tabs, view, logTitle, log);
   panel = p;
   if (headless) openStream(p);
 }
@@ -305,9 +330,15 @@ function buildPanel(tasks) {
 async function refreshDetail(tasks) {
   if (!panel || panel.id !== selected) buildPanel(tasks);
   const p = panel;
+  const task = tasks.find(x => x.id === p.id);
+  if (task) showUsage(p.usage, task.usage);
+  // A closed worker can remain selected after it disappears from the task list.
+  const savedUsage = p.usage && !task;
   const wantScreen = p.view === "screen";
-  const d = await api(`/api/task/${encodeURIComponent(selected)}?lines=300&screen=${wantScreen ? 1 : 0}`);
-  if (p !== panel) return;
+  const captureScreen = wantScreen && !savedUsage && task?.archived !== "1";
+  const d = await api(`/api/task/${encodeURIComponent(p.id)}?lines=300&screen=${captureScreen ? 1 : 0}${savedUsage ? "&saved_usage=1" : ""}`);
+  if (p !== panel || p.id !== selected) return;
+  if (savedUsage) showUsage(p.usage, d.saved_usage);
   if (wantScreen) {
     const stick = p.fresh || p.screen.scrollTop + p.screen.clientHeight >= p.screen.scrollHeight - 20;
     p.screen.textContent = d.screen || "(no screen: the session is not running)";
@@ -323,7 +354,7 @@ async function refreshDetail(tasks) {
     p.log.replaceChildren(...(d.messages || []).map(m =>
       $("div", { className: m.unread ? "unread" : "", textContent: `${new Date(m.at * 1000).toLocaleTimeString()}  ${m.text.trim()}` })));
   } else {
-    const t = tasks.find(x => x.id === selected) || {};
+    const t = task || {};
     // Nothing to close once it is closed (cleaned-up tasks leave the list).
     if (p.closed || !t.id || t.state === "closed" || t.archived === "1") p.closeBtn.hidden = p.discardBtn.hidden = true;
     p.title.replaceChildren(selected, stateBadge(t), takeBadge(t));
