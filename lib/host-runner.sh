@@ -23,6 +23,8 @@ tdir=$1
 . "$tdir/runner.env"   # HL_AGENT HL_SID HL_FIRST HL_NEXT HL_TAKE HL_FIRST_PROMPT
 # shellcheck disable=SC1091
 . "$tdir/render.sh"   # minion_events, minion_text
+# shellcheck disable=SC1091
+. "$tdir/usage.sh"    # usage_codex_log, usage_codex_context
 st=$tdir/status inbox=$tdir/inbox
 mkdir -p "$inbox/handled"
 have_jq=0; command -v jq >/dev/null 2>&1 && have_jq=1
@@ -58,22 +60,39 @@ final_text() {  # <turn file>
   esac
 }
 
-run_turn() {  # <prompt>
-  local cmd n out rc
-  if [ -s "$tdir/hl.started" ]; then cmd=${HL_NEXT//@SID@/$(sid)}; else cmd=$HL_FIRST; fi
+run_turn() {  # <prompt> [system]
+  local cmd n out rc rollout= offset=1 fresh=0
+  if [ -s "$tdir/hl.started" ]; then cmd=${HL_NEXT//@SID@/$(sid)}; else cmd=$HL_FIRST; fresh=1; fi
   echo 1 > "$tdir/hl.started"; echo running > "$tdir/hl.turn"
-  n=$(( $(cat "$tdir/hl.turns" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$tdir/hl.turns"
+  n=$(( $(cat "$tdir/hl.turns" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$tdir/hl.turns.tmp.$$" && mv -f "$tdir/hl.turns.tmp.$$" "$tdir/hl.turns" || return 1
   out="$tdir/turn-$n.jsonl"
+  if [ "${2:-}" = system ]; then
+    mkdir -p "$tdir/usage" && touch "$tdir/usage/system-$n"
+  fi
+  if [ "$HL_AGENT" = codex ] && [ "$fresh" = 0 ] && [ -s "$tdir/hl.sid" ]; then
+    rollout=$(usage_codex_log "$(sid)")
+    if [ -n "$rollout" ]; then
+      if offset=$(wc -c < "$rollout"); then offset=$((offset + 1)); else rollout=''; fi
+    fi
+  fi
   event turn --argjson n "$n" --arg prompt "$1"
   # exec makes $! the agent itself, so `minion take --now` can stop it.
   eval "exec $cmd \"\$1\"" < /dev/null 2>> "$tdir/agent.err" > >(tee -a "$tdir/transcript.jsonl" "$out" | render) &
   echo $! > "$tdir/hl.pid"
   wait $!; rc=$?
   rm -f "$tdir/hl.pid"; sleep 0.5
-  echo idle > "$tdir/hl.turn"
   if [ "$HL_AGENT" = codex ] && [ ! -s "$tdir/hl.sid" ] && [ "$have_jq" = 1 ]; then
     jq -r 'select(.type == "thread.started") | .thread_id' "$out" 2>/dev/null | head -n 1 > "$tdir/hl.sid"
   fi
+  if [ "$HL_AGENT" = codex ] && [ "$have_jq" = 1 ]; then
+    [ "$fresh" = 0 ] || rollout=$(usage_codex_log "$(sid)")
+    if [ -n "$rollout" ] && mkdir -p "$tdir/usage"; then
+      local sample="$tdir/usage/context-$n.json"
+      usage_codex_context "$rollout" "$offset" "$n" > "$sample.tmp.$$" && mv -f "$sample.tmp.$$" "$sample"
+    fi
+  fi
+  echo idle > "$tdir/hl.turn"
   # Stopped on purpose by `minion take --now` or `minion edit --now`.
   { [ -f "$tdir/takeover" ] || [ -f "$tdir/editing" ]; } && return 0
   if [ "$rc" != 0 ]; then
@@ -130,9 +149,9 @@ $(cat "$f")"
 }
 
 if [ ! -s "$tdir/hl.started" ]; then
-  run_turn "$HL_FIRST_PROMPT"
+  run_turn "$HL_FIRST_PROMPT" system
 elif [ "$(cat "$tdir/hl.turn" 2>/dev/null)" = running ]; then
-  run_turn "minion restarted your session while your previous turn was in progress. Re-read $tdir/brief.md if you need to, then continue where you left off."
+  run_turn "minion restarted your session while your previous turn was in progress. Re-read $tdir/brief.md if you need to, then continue where you left off." system
 else
   bold "── runner restarted · $(date '+%H:%M:%S') · waiting for messages"
 fi

@@ -17,6 +17,7 @@ check "tui shows the supervisor's agent and model" 'grep -q "│ Agent: script:"
 check "tui emoji keep the columns straight" 'python3 -I "$ROOT/tests/columns.py" "$T/tui.screen" │ 34'
 tmux send-keys -t tuitest Down
 wait_for 10 'tmux capture-pane -p -t tuitest | grep -q "│ Summary: "'
+check "tui shows unavailable usage and inbox delivery counts in task details" 'tmux capture-pane -p -t tuitest | grep -q "Usage:.*unavailable" && tmux capture-pane -p -t tuitest | grep -q "Messages:.*inbox deliveries: 0 steering"'
 check "tui shows the selected task's summary first in its facts" 'tmux capture-pane -p -t tuitest | awk "/│ Summary: /{s=NR} /│ Runs on:/{r=NR} END{exit !(s && r > s)}"'
 tmux send-keys -t tuitest Up
 wait_for 10 'tmux capture-pane -p -t tuitest | grep -q "│ supervisor · Enter"'

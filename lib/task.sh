@@ -96,6 +96,7 @@ start_worker_session() {  # <id> <fresh|auto>
     # The runner and its settings live in the task folder on the worker's host.
     host_write "$(meta_get "$id" host)" "$tdir/runner.sh" < "$MINION_ROOT/lib/host-runner.sh" || return 1
     host_write "$(meta_get "$id" host)" "$tdir/render.sh" < "$MINION_ROOT/lib/render.sh" || return 1
+    host_write "$(meta_get "$id" host)" "$tdir/usage.sh" < "$MINION_ROOT/lib/usage.sh" || return 1
     agent_headless_env "$agent" "$uuid" "$model" "$fresh_p" "$tdir/brief.md" | host_write "$(meta_get "$id" host)" "$tdir/runner.env" || return 1
     cmd="bash $(rq "$tdir/runner.sh") $(rq "$tdir"); printf '\\n[minion] runner exited. Restart it: minion resume %s\\n' $id; exec bash -l"
   else
@@ -356,7 +357,7 @@ EOF
 
 # A headless worker's live take-over state, read on its host (the record's
 # `mode` is the kind of worker and stays `headless` during a take-over). One
-# line per task, "<id> <take> <queued>": take is `live` (an interactive
+# line per task, "<id> <take> <queued>" (plus compact usage JSON when requested). Take is `live` (an interactive
 # take-over session is running: the pid the runner put in hl.takepid is alive,
 # or, from runners older than hl.takepid, hl.turn says interactive), `pending`
 # (minion take is waiting for the turn to end), `editing` (on hold for minion
@@ -367,24 +368,30 @@ EOF
 # old and never connects (`?` without one), for a first look that must not
 # wait on coder ssh (minion tui's first paint).
 LIVE_CACHE_SECS=15
-task_live() {  # [--fresh|--cached] <id>...
-  local fresh=0 cached=0 id h host dir hosts='' recs='' cache out at t0 how
+task_live() {  # [--usage] [--fresh|--cached] <id>...
+  local fresh=0 cached=0 usage=0 id h host dir hosts='' recs='' cache out at t0 how agent mode
+  [ "${1:-}" != --usage ] || { usage=1; shift; }
   case "${1:-}" in --fresh) fresh=1; shift ;; --cached) cached=1; shift ;; esac
-  for id in "$@"; do  # "<id> <host> <task dir>" lines, so each record is read once
+  for id in "$@"; do
     host=$(meta_get "$id" host)
-    recs="$recs$id $host $(meta_get "$id" task_dir)
+    agent=- mode=-
+    if [ "$usage" = 1 ]; then
+      agent=$(meta_get "$id" agent); mode=$(meta_get "$id" mode)
+    fi
+    recs="$recs$id $host ${agent:--} ${mode:--} $(meta_get "$id" task_dir)
 "
     case " $hosts " in *" $host "*) ;; *) hosts="$hosts $host" ;; esac
   done
   for host in $hosts; do
     local args=() want=''
-    while read -r id h dir; do
+    while read -r id h agent mode dir; do
       [ "$h" = "$host" ] || continue
-      args+=("$id" "$dir"); want="$want $id"
+      args+=("$id" "$dir" "$agent" "$mode"); want="$want $id"
     done <<EOF
 $recs
 EOF
     out=''; cache="$STATE_DIR/live.$host" at=0 t0=${EPOCHREALTIME:-$SECONDS} how=local
+    [ "$usage" = 1 ] || cache="$cache.basic"
     [ -s "$cache" ] && at=$(sed -n '1s/^at \([0-9]*\)$/\1/p' "$cache")
     if [ "$host" != local ] && [ "$fresh" = 0 ] && { [ "$cached" = 1 ] || [ $(( $(now) - ${at:-0} )) -lt "$LIVE_CACHE_SECS" ]; }; then
       [ -s "$cache" ] && out=$(sed 1d "$cache") how="cache, $(( $(now) - ${at:-0} ))s old"
@@ -393,22 +400,26 @@ EOF
     fi
     if [ -z "$out" ] && { [ "$cached" = 0 ] || [ "$host" = local ]; } && host_known "$host"; then
       [ "$host" = local ] || how="coder ssh"
-      out=$(host_run "$host" "${args[@]}" 2>/dev/null <<'EOF'
-while [ $# -ge 2 ]; do
-  id=$1 t=$2; shift 2
+      out=$({
+        [ "$usage" = 0 ] || cat "$MINION_ROOT/lib/usage.sh"
+        cat <<'EOF'
+while [ $# -ge 4 ]; do
+  id=$1 t=$2 agent=$3 mode=$4; shift 4
   take=- pid=$(cat "$t/hl.takepid" 2>/dev/null)
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then take=live
   elif [ -z "$pid" ] && [ "$(cat "$t/hl.turn" 2>/dev/null)" = interactive ]; then take=live
   elif [ -f "$t/takeover" ]; then take=pending
   elif [ -f "$t/editing" ]; then take=editing
   fi
-  echo "$id $take $(ls "$t/inbox" 2>/dev/null | grep -c '\.msg$')"
+  printf '%s %s %s' "$id" "$take" "$(ls "$t/inbox" 2>/dev/null | grep -c '\.msg$')"
+  if [ "$mode" != - ]; then printf ' %s' "$(task_usage "$t" "$agent" "$mode")"; fi
+  printf '\n'
 done
 EOF
-) || out=''
+      } | host_run "$host" "${args[@]}" 2>/dev/null) || out=''
       if [ "$host" != local ] && [ -n "$out" ]; then mkdir -p "$STATE_DIR"; printf 'at %s\n%s\n' "$(now)" "$out" > "$cache"; fi
     fi
-    timing_log "$t0" "task_live $host: $(( ${#args[@]} / 2 )) task(s) via $how"
+    timing_log "$t0" "task_live $host: $(( ${#args[@]} / 4 )) task(s) via $how"
     for id in $want; do
       printf '%s\n' "$out" | grep -m 1 "^$id " || echo "$id ? ?"
     done
@@ -425,39 +436,46 @@ live_mode() {  # <id> <take>
 
 # One JSON object per task: its meta fields plus the last status line, its PRs,
 # and from task_live: `take` (live|pending|editing, "" for none or unknown) and
-# `queued` (messages waiting in its inbox; null when its host can't be reached).
+# `queued` and `usage` (null when unavailable). Closed tasks use their saved aggregate.
 # One jq per task, which also builds its PRs ({n,url,state,branch,base}) from
 # the prs file and the record it already holds. --cached: task_live --cached (no coder ssh).
 status_json() {
-  local id first=1 ids='' live='' take q lid ltake lq prs t0
+  local id first=1 ids='' live_ids='' live='' take q lid ltake lq usage lu prs t0 snapshot
   t0=${EPOCHREALTIME:-$SECONDS}
   for id in $(task_ids); do
     [ "$(meta_get "$id" archived)" = 1 ] && [ -z "${MINION_ALL:-}" ] && continue
     ids="$ids $id"
+    if [ "$(meta_get "$id" archived)" != 1 ] || [ ! -s "$TASKS_DIR/$id/usage.json" ]; then
+      live_ids="$live_ids $id"
+    fi
   done
   # shellcheck disable=SC2086
-  [ -n "$ids" ] && live=$(task_live ${1:+"$1"} $ids)
+  [ -n "$live_ids" ] && live=$(task_live --usage ${1:+"$1"} $live_ids)
   printf '['
   for id in $ids; do
     [ $first = 1 ] || printf ','; first=0
-    take='' q=''
-    while read -r lid ltake lq; do [ "$lid" = "$id" ] && { take=$ltake q=$lq; break; }; done <<EOF
+    take='' q='' usage=null
+    while read -r lid ltake lq lu; do
+      [ "$lid" = "$id" ] && { take=$ltake q=$lq usage=${lu:-null}; break; }
+    done <<EOF
 $live
 EOF
     case "$take" in live|pending|editing) ;; *) take='' ;; esac
     case "$q" in ''|*[!0-9]*) q=null ;; esac
+    snapshot="$TASKS_DIR/$id/usage.json"
+    if [ "$usage" = null ] && [ -s "$snapshot" ]; then usage=$(cat "$snapshot"); fi
     prs=$(prs_file "$id")
     [ -s "$prs" ] || task_prs "$id" >/dev/null  # an older record's pr= becomes the prs file
     [ -f "$prs" ] || prs=/dev/null
     jq -Rn --arg last "$(tail -n 1 "$TASKS_DIR/$id/status" 2>/dev/null)" --rawfile prs "$prs" \
-      --arg take "$take" --argjson queued "$q" \
+      --arg take "$take" --argjson queued "$q" --arg usage "$usage" \
       '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)$")] | reduce .[] as $p ({}; .[$p.k] = $p.v)
        | . as $m
        | .last_status = $last
        | .prs = [$prs | splits("\n") | capture("^\\s*(?<n>\\S+)\\s*(?<url>.*?)\\s*$")
                  | {n: ((.n | tonumber?) // .n), url, state: ($m["pr\(.n)_state"] // ""),
                     branch: ($m["pr\(.n)_branch"] // ""), base: ($m["pr\(.n)_base"] // "")}]
-       | .take = $take | .queued = $queued' \
+       | .take = $take | .queued = $queued | .usage = (try ($usage | fromjson) catch null)' \
       < "$(meta_file "$id")"
   done
   printf ']\n'
@@ -476,7 +494,17 @@ queued_note() {  # <id> <queued> [you]
 cmd_status() {
   local id ids state pr age live take q mode
   if [ "${1:-}" = --json ]; then
-    case "${2:-}" in ''|--cached) status_json ${2:+"$2"}; return ;; *) die "usage: minion status --json [--cached]" ;; esac
+    shift
+    local cached=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --cached) cached=--cached ;;
+        --all) local MINION_ALL=1 ;;
+        *) die "usage: minion status --json [--cached] [--all]" ;;
+      esac
+      shift
+    done
+    status_json ${cached:+"$cached"}; return
   fi
   # The supervisor's agent and model as config sets them (the UIs show them).
   [ "${1:-}" = supervisor ] && { printf 'agent=%s\nmodel=%s\n' "$SUPERVISOR_AGENT" "$SUPERVISOR_MODEL"; return; }
@@ -926,7 +954,7 @@ send_worker() {  # <id> <text>: deliver to a worker as is
 echo "$(date +%s) working: new message after done" >> "$1"
 EOF
   fi
-  worker_post "$id" "$text"
+  worker_post "$id" "$text" steering
   # A headless worker that someone has taken over (or holds for an edit) gets
   # messages only when it is handed back: say so, so nobody waits on a reply.
   if [ "$(meta_get "$id" mode)" = headless ]; then
@@ -1099,7 +1127,10 @@ EOF
 # The landed-work check and cleanup, run on the task's host. check=1 only reports
 # whether cleanup would go ahead ("ok" or "refuse: <why>").
 done_run() {  # <id> <discard 0|1> <check 0|1>
-  host_run "$(meta_get "$1" host)" "$(meta_get "$1" worktree)" "$(meta_get "$1" kind)" "$2" "$(tmux_session "minion-$1")" "$(meta_get "$1" branch)" "$3" <<'EOF'
+  local id=$1
+  {
+    [ "$3" = 1 ] || cat "$MINION_ROOT/lib/usage.sh"
+    cat <<'EOF'
 wt=$1 kind=$2 discard=$3 session=$4 branch=$5 check=$6   # session: exact tmux target
 if [ -d "$wt" ] && [ "$discard" != 1 ] && [ "$kind" = ship ]; then
   dirty=$(git -C "$wt" status --porcelain 2>/dev/null | head -n 3 | cut -c4- | tr '\n' ' ')
@@ -1124,7 +1155,11 @@ if [ -d "$wt" ]; then
   case "$kind" in research|review) [ -n "$clone" ] && git --git-dir="$clone" branch -D "$branch" >/dev/null 2>&1 ;; esac
 fi
 echo ok
+task_usage "$7" "$8" "$9" closed 2>/dev/null || echo null
 EOF
+  } | host_run "$(meta_get "$id" host)" "$(meta_get "$id" worktree)" "$(meta_get "$id" kind)" "$2" \
+    "$(tmux_session "minion-$id")" "$(meta_get "$id" branch)" "$3" \
+    "$(meta_get "$id" task_dir)" "$(meta_get "$id" agent)" "$(meta_get "$id" mode)"
 }
 
 cmd_done() {  # <id> [--discard]
@@ -1138,10 +1173,14 @@ cmd_done() {  # <id> [--discard]
   fi
   # A research task's report page too; a missing page does not hold up cleanup.
   [ "$(meta_get "$id" kind)" = research ] && { ( cmd_report "$id" --html ) >/dev/null 2>&1 || true; }
-  local verdict
+  local verdict usage snapshot
   verdict=$(done_run "$id" "$discard" 0)
-  case "$verdict" in
-    ok) [ -n "$(meta_get "$id" outcome)" ] || meta_set "$id" outcome "$(meta_get "$id" state)"
+  case "${verdict%%$'\n'*}" in
+    ok) usage=${verdict#*$'\n'}; snapshot="$TASKS_DIR/$id/usage.json"
+        if [ "$usage" != null ] && [ "$usage" != "$verdict" ]; then
+          printf '%s\n' "$usage" > "$snapshot.tmp.$$" && mv -f "$snapshot.tmp.$$" "$snapshot"
+        fi
+        [ -n "$(meta_get "$id" outcome)" ] || meta_set "$id" outcome "$(meta_get "$id" state)"
         meta_set "$id" archived 1; meta_set "$id" archived_at "$(now)"; meta_set "$id" state closed; log "cleaned up $id"; echo "cleaned up $id" ;;
     refuse:*) die "not cleaning up $id: ${verdict#refuse: } (use --discard only if that work should be thrown away)" ;;
     *) die "cleanup of $id failed: $verdict" ;;

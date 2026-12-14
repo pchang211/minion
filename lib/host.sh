@@ -44,9 +44,20 @@ EOF
 }
 
 # Write stdin to an absolute path on a host.
-host_write() {  # <host> <path> < content
+host_write() {  # <host> <path> [atomic] < content
   local host=$1 path=$2 tr
   tr=$(host_transport "$host")
+  if [ "${3:-}" = atomic ]; then
+    local cmd='mkdir -p "$(dirname "$1")" || exit 1
+tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1
+trap "rm -f -- \"\$tmp\"" EXIT
+cat > "$tmp" && mv -f "$tmp" "$1"'
+    case "$tr" in
+      local) bash -c "$cmd" bash "$path" ;;
+      coder:*) coder ssh "${tr#coder:}" -- "bash -c $(rq "$cmd") bash $(rq "$path")" ;;
+    esac
+    return
+  fi
   case "$tr" in
     local) mkdir -p "$(dirname "$path")" && cat > "$path" ;;
     coder:*) coder ssh "${tr#coder:}" -- "mkdir -p $(rq "$(dirname "$path")") && cat > $(rq "$path")" ;;

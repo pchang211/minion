@@ -116,7 +116,7 @@ record_pr() {  # <id> <report text>
     meta_set "$id" pr "$url"
   else
     sup_post "[$id] watcher: not following $url: this task already has $MAX_PRS PRs, the limit for one task."
-    worker_post "$id" "minion is not following $url: a task may have at most $MAX_PRS PRs. Fold the work into your existing PRs, or report needs-decision if it must be a separate change." >/dev/null
+    worker_post "$id" "minion is not following $url: a task may have at most $MAX_PRS PRs. Fold the work into your existing PRs, or report needs-decision if it must be a separate change." watcher >/dev/null
   fi
 }
 
@@ -309,7 +309,7 @@ EOF
     if ! pr_is_own "$id" "$n" "$hbranch" "$head"; then
       meta_set "$id" "${k}state" FOREIGN; meta_set "$id" "${k}branch" "$hbranch"
       sup_post "[$id] watcher: not following $url: it comes from branch $hbranch, and its commits are not in this worker's worktree, so it is not this task's PR."
-      worker_post "$id" "minion is not following $url: it comes from $hbranch, and its commits are not in your worktree, so it is not one of your PRs. Report only PRs you opened from your own branches." >/dev/null
+      worker_post "$id" "minion is not following $url: it comes from $hbranch, and its commits are not in your worktree, so it is not one of your PRs. Report only PRs you opened from your own branches." watcher >/dev/null
       return 0
     fi
     meta_set "$id" "${k}branch" "$hbranch"
@@ -364,7 +364,7 @@ EOF
   fi
 
   if [ -n "$changes" ]; then
-    worker_post "$id" "babysit: $label changed: ${changes#; }. Now: $human. Act on it per the babysit rules in your brief, then end your turn." >/dev/null
+    worker_post "$id" "babysit: $label changed: ${changes#; }. Now: $human. Act on it per the babysit rules in your brief, then end your turn." watcher >/dev/null
   fi
   if [ "$ready" = 1 ] && [ "$(meta_get "$id" "${k}ready")" != "$head" ]; then
     meta_set "$id" "${k}ready" "$head"
@@ -396,7 +396,7 @@ pr_finished() {  # <id> <n> <merged|closed>
       meta_set "$id" state closed
     fi
     if [ "$how" = merged ]; then slack_mirror "$id" "$(slack_merged_text "$id" "$n" 1)"; meta_set "$id" slack_final 1; fi
-    worker_post "$id" "babysit: $label was $how, and every PR of this task is now merged or closed. Report done and stop." >/dev/null 2>&1
+    worker_post "$id" "babysit: $label was $how, and every PR of this task is now merged or closed. Report done and stop." watcher >/dev/null 2>&1
     return 0
   fi
   rest=''
@@ -405,9 +405,9 @@ pr_finished() {  # <id> <n> <merged|closed>
   fi
   if [ "$how" = merged ]; then
     slack_mirror "$id" "$(slack_merged_text "$id" "$n" 0)"
-    worker_post "$id" "babysit: $label was merged.${restack}${rest} Then end your turn." >/dev/null 2>&1
+    worker_post "$id" "babysit: $label was merged.${restack}${rest} Then end your turn." watcher >/dev/null 2>&1
   else
-    worker_post "$id" "babysit: $label was closed without merging. Do not reopen it; if that changes your plan, report needs-decision.${restack}${rest}" >/dev/null 2>&1
+    worker_post "$id" "babysit: $label was closed without merging. Do not reopen it; if that changes your plan, report needs-decision.${restack}${rest}" watcher >/dev/null 2>&1
   fi
 }
 
