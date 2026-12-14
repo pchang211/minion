@@ -216,8 +216,15 @@ class Handler(BaseHTTPRequestHandler):
             if tid == "supervisor":
                 data["messages"] = supervisor_messages()
             else:
-                st = HOME / "tasks" / tid / "status"
+                task_dir = HOME / "tasks" / tid
+                st = task_dir / "status"
                 data["status"] = st.read_text(errors="replace").splitlines()[-100:] if st.exists() else []
+                if q.get("saved_usage") == ["1"]:
+                    # A closed worker can still be selected after leaving /api/tasks.
+                    try:
+                        data["saved_usage"] = json.loads((task_dir / "usage.json").read_text())
+                    except (OSError, ValueError):
+                        data["saved_usage"] = None
                 _, attach, _ = run("attach", tid, "--print")
                 data["attach"] = attach.strip()
             return self.send(200, data)
