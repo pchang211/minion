@@ -21,12 +21,20 @@ if [ "$MINION_TURN" = first ]; then
     || { report "blocked: launched outside my worktree"; exit 0; }
   grep -q '^# Messages' "$brief" || { report "blocked: brief has no headless message rules"; exit 0; }
   git commit -q --allow-empty -m "fake change in $tdir"
-  report "needs-decision: which color? recommend blue"
+  if grep -q '^# Definition of done (review)' "$brief"; then
+    pr=$(sed -n 's/^You review the GitHub PR \([^,]*\),.*/\1/p' "$brief")
+    report "needs-decision: review of $pr: Your call: #1 LOW missing field"
+  else
+    report "needs-decision: which color? recommend blue"
+  fi
   exit 0
 fi
 case "$prompt" in *restarted*) report "working: resumed after restart"; report "paused: resumed"; exit 0 ;; esac
 msg=$(printf '%s\n' "$prompt" | sed -n '/^--- message/{n;p;}' | head -n 1)
 case "$msg" in
+  "Is actual_close_date always set?") report "answer: $msg No: older records may omit it." ;;
+  "What about new records?") report "answer: $msg Yes, new records have it." ;;
+  "Legacy question?"|"Another legacy question?") report "done: $msg It is optional." ;;
   silent) report "working: thinking"; echo "{\"said\":\"I stopped without reporting\"}" ;;
   sleep) report "working: sleeping"; touch "$tdir/fake-sleeping-$turn"; sleep 30; report "done: slept" ;;
   push) git push -q -u origin HEAD 2>/dev/null; report "done: pushed" ;;

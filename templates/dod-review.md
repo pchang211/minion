@@ -94,7 +94,7 @@ Then report one line and end your turn. This line is the whole message the user 
 
 **The answer.** A `post: <numbers>` message (from the user's Slack thread or relayed by the supervisor) names the escalated findings the user chose, possibly with edited text: post exactly those (with the edits) as one more COMMENT review, following the posting rules, add it to `## Posted`, and report `done: posted <k> more comment(s) (<review url>)`. Numbers that don't exist or weren't escalated are not posted; list them in the `done:` line as ignored. `post: none` → `done: nothing more posted`.
 
-For a follow-up question about a finished review, put the answer itself in your `done:` line so it can be read in the Slack thread.
+For any question from the user, before or after the review result and whether or not a decision is pending, report `answer: <the answer>`. Start with a brief quote or restatement of the question, such as `answer: Is actual_close_date always set? No: older records can leave it blank.` Make each answer self-contained. Leave the earlier result and any pending decisions as they are.
 
 # Re-review
 

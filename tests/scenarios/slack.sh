@@ -20,13 +20,15 @@ check "... and a task without a PR gets no link" '[ "$(LIB slack_status_text t1 
 printf 'slack_channel=C1\nslack_ts=111.2\n' >> "$MINION_HOME/tasks/ms1/meta"
 MIRROR="$T/mirror.slack" LIB eval 'SLACK_ENABLED=1; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$MIRROR"; }; handle_status_line ms1 "5 working: busy"; handle_status_line ms1 "6 blocked: GitHub is not signed in here"'
 check "the watcher mirrors each non-working status line as one Slack post in the task's thread" '[ "$(wc -l < "$T/mirror.slack" | tr -d " ")" = 1 ] && [ "$(cat "$T/mirror.slack")" = "C1|111.2|*ms1* · blocked: GitHub is not signed in here <$U/34>" ]'
+MIRROR="$T/mirror.slack" LIB eval 'SLACK_ENABLED=1; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$MIRROR"; }; handle_status_line ms1 "7 answer: The checks are still running."'
+check "a non-review answer uses the ordinary note mirror and keeps the state" '[ "$(tail -n 1 "$T/mirror.slack")" = "C1|111.2|*ms1* · note: The checks are still running. <$U/34>" ] && [ "$(HS ms1)" = blocked ]'
 # A review bound to a shared channel's thread is quiet there: its lines go to the supervisor only,
 # tagged; in the user's DM it is mirrored as before, like ship and research tasks everywhere.
 mkdir -p "$MINION_HOME/tasks/rq1" "$MINION_HOME/tasks/rq2"
 printf 'id=rq1\nkind=review\nproject=demo\nhost=local\nreview_pr=https://github.com/example/demo/pull/5\nstate=working\nslack_channel=CREV\nslack_ts=8.1\ncreated=1\n' > "$MINION_HOME/tasks/rq1/meta"
 sed 's/rq1/rq2/; s/^slack_channel=.*/slack_channel=D3/' "$MINION_HOME/tasks/rq1/meta" > "$MINION_HOME/tasks/rq2/meta"
 RQ="needs-decision: review of https://github.com/example/demo/pull/5: risk MEDIUM; posted 0 comment(s). Your call: #1 LOW api/x.py:40 retries forever. Already raised by others: #2 HIGH db/m.py:12 drops the index (already raised by alice). Reply in this thread \"post: 1\" or \"post: none\"."
-MIRROR="$T/quiet.slack" RQ="$RQ" LIB eval 'SLACK_ENABLED=1; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$MIRROR"; }; handle_status_line rq1 "7 $RQ"; handle_status_line rq1 "8 done: nothing more posted"; handle_status_line rq2 "9 $RQ"'
+MIRROR="$T/quiet.slack" RQ="$RQ" LIB eval 'SLACK_ENABLED=1; slack_post() { printf "%s|%s|%s\n" "$1" "$2" "$3" >> "$MIRROR"; }; handle_status_line rq1 "7 $RQ"; meta_set rq1 decided_1 "cli|7|10:00|post: none"; handle_status_line rq1 "8 done: nothing more posted"; handle_status_line rq2 "9 $RQ"'
 check "a review in a shared channel's thread posts none of its status lines there" '! grep -q "^CREV|" "$T/quiet.slack"'
 check "... they reach the supervisor, tagged as not posted" 'grep -rqF "[rq1] $RQ [quiet: not posted to the shared Slack thread CREV:8.1]" "$MINION_HOME/supervisor/inbox" && grep -rqF "[rq1] done: nothing more posted [quiet: not posted" "$MINION_HOME/supervisor/inbox"'
 check "... while a review in the user's DM is mirrored there as written" '[ "$(cat "$T/quiet.slack")" = "D3|8.1|*rq2* · $RQ" ]'

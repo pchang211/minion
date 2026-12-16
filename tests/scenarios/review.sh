@@ -78,8 +78,49 @@ RV rv6 --kind review --project rvp --pr $RVU/8 --review-skill none >/dev/null
 check "a merged PR can be reviewed at its head, and its brief allows posting on it" 'W=$MINION_HOME/host/worktrees/rv6; { [ "$(git -C "$W" rev-parse HEAD)" = "$PR8HEAD" ] || [ "$(git -C "$W" rev-parse HEAD~1)" = "$PR8HEAD" ]; } && [ "$(RVM rv6 review_state)" = MERGED ] && [ "$(RVM rv6 review_head)" = "$PR8HEAD" ] && grep -q "which was MERGED when this task started" "$MINION_HOME/tasks/rv6/brief.md" && grep -q "Post only if it is .OPEN. or .MERGED." "$MINION_HOME/tasks/rv6/brief.md"'
 "$M" done rv6 --discard >/dev/null
 wait_for 15 'idle rv1 needs-decision'
-"$M" send rv1 blue >/dev/null
-wait_for 15 'idle rv1 done'
+LIB meta_set rv1 slack_channel DREV
+LIB meta_set rv1 slack_ts 8.1
+review_dm() {
+  MINION_ROOT="$ROOT" python3 -IB - "$ROOT/slack" "$1" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import bridge
+
+event = dict(type="message", user="UOWN", channel="DREV", channel_type="im",
+             thread_ts="8.1", text=sys.argv[2])
+routed = bridge.route(event, "UBOT", "UOWN", bridge.task_for_thread)
+assert routed == ("rv1", sys.argv[2]), routed
+code, output = bridge.minion(*bridge.command(routed, "im"))
+assert code == 0, output
+PY
+}
+RV_INBOX="$MINION_HOME/sup-received.log"
+review_dm 'Is actual_close_date always set?'
+wait_for 15 'turn_finished rv1 2 && grep -qF "[rv1] answer: Is actual_close_date always set? No: older records may omit it." "$RV_INBOX"'
+check "a question from the Slack DM runs a headless turn and leaves the decision pending" '
+  turn_finished rv1 2 && idle rv1 needs-decision &&
+  grep -qF "[rv1] answer: Is actual_close_date always set? No: older records may omit it." "$RV_INBOX" &&
+  [ "$(RVM rv1 dm_seq)" = 1 ] && [ -z "$(RVM rv1 decided_1)" ] && [ -z "$(RVM rv1 review_done)" ]'
+review_dm 'Legacy question?'
+wait_for 15 'turn_finished rv1 3 && grep -qF "[rv1] answer: Legacy question? It is optional." "$RV_INBOX"'
+review_dm 'Another legacy question?'
+wait_for 15 'turn_finished rv1 4 && grep -qF "[rv1] answer: Another legacy question? It is optional." "$RV_INBOX"'
+check "legacy reports stay answers across watcher polls and log the old template once" '
+  turn_finished rv1 4 && idle rv1 needs-decision &&
+  grep -qF "[rv1] answer: Legacy question? It is optional." "$RV_INBOX" &&
+  grep -qF "[rv1] answer: Another legacy question? It is optional." "$RV_INBOX" &&
+  [ -z "$(RVM rv1 review_done)" ] &&
+  [ "$(grep -c "review rv1 used the legacy template" "$MINION_HOME/state/minion.log")" = 1 ]'
+review_dm 'post: none'
+wait_for 15 'turn_finished rv1 5 && idle rv1 done'
+check "the recorded Slack decision still lets the review finish" '
+  idle rv1 done && [ "$(RVM rv1 review_done)" = 1 ] && RVM rv1 decided_1 | grep -q "^slack-dm|.*|post: none$"'
+review_dm 'What about new records?'
+wait_for 15 'turn_finished rv1 6 && grep -qF "[rv1] answer: What about new records? Yes, new records have it." "$RV_INBOX"'
+check "a Slack question after completion runs another turn and keeps the review done" '
+  turn_finished rv1 6 && idle rv1 done && [ "$(RVM rv1 review_done)" = 1 ] &&
+  grep -qF "[rv1] answer: What about new records? Yes, new records have it." "$RV_INBOX" &&
+  ! grep -Eq "working: new message after done|paused: turn ended without a status report" "$(RVT rv1)/status"'
 check "prune keeps a review that reported done without a report" 'P | grep -q "rv1 .*keep: reported done but wrote no report"'
 "$M" send rv1 report >/dev/null
 wait_for 15 'idle rv1 done && [ -s "$(RVT rv1)/report.md" ]'

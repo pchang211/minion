@@ -175,7 +175,7 @@ EOF
 # The card (Block Kit blocks) for a review's needs-decision or done, from its
 # findings.json (lib/review-card.jq); prints nothing when there is none.
 slack_dm_card() {  # <id> <state>
-  local f req ch origin
+  local f req ch origin open=false
   case "$2" in needs-decision|done) ;; *) return 0 ;; esac
   f=$(slack_dm_findings "$1") || return 0
   req=$(meta_get "$1" requested_by); ch=$(meta_get "$1" slack_channel)
@@ -187,7 +187,8 @@ slack_dm_card() {  # <id> <state>
       *) origin="started from <#$ch>" ;;
     esac
   fi
-  printf '%s' "$f" | jq -c --arg id "$1" --arg st "$2" --arg seq "$(meta_get "$1" dm_seq)" \
+  review_decision_open "$1" && open=true
+  printf '%s' "$f" | jq -c --arg id "$1" --arg st "$2" --arg seq "$(meta_get "$1" dm_seq)" --argjson open "$open" \
     --arg pr "$(meta_get "$1" review_pr)" --arg origin "$origin" -f "$MINION_ROOT/lib/review-card.jq" 2>/dev/null \
     || log "could not render the Slack card for $1; its message is plain text"
 }
@@ -207,6 +208,23 @@ slack_dm_send() {  # <id> <channel> <thread_ts|-> <text> [blocks]
   fi
   ts=$(slack_post "$2" "$3" "$4") && [ -n "$ts" ] && [ "$ts" != null ] || return 1
   echo "$ts"
+}
+
+# Answers only go to an existing review DM thread and leave its cards alone.
+slack_dm_answer() {  # <id> <message>
+  local id=$1 ch ts
+  [ "$SLACK_ENABLED" = 1 ] || return 1
+  ch=$(meta_get "$id" slack_channel); ts=$(meta_get "$id" slack_ts)
+  case "$ch:$ts" in
+    D*:?*) ;;
+    *)
+      slack_dm_wanted "$id" && slack_dm_ready || return 1
+      ch=$(cat "$STATE_DIR/slack.dm"); ts=$(meta_get "$id" slack_dm_ts)
+      [ -n "$ts" ] || return 1
+      ;;
+  esac
+  slack_dm_send "$id" "$ch" "$ts" "$(slack_dm_text "$id" answer "$2")" >/dev/null ||
+    { warn "could not send the Slack answer for $id"; return 1; }
 }
 
 # Post <text> (or its card) in the task's DM thread, or as its root when it has
@@ -422,6 +440,13 @@ decide_guard() {  # <id> <requested seq> <current seq> <previous answer> <state>
     return 3
   fi
   [ "$state" = needs-decision ] || die "$id is not waiting for a decision (it is $state)"
+}
+
+review_decision_open() {  # <id>
+  local seq
+  [ "$(meta_get "$1" state)" = needs-decision ] || return 1
+  seq=$(meta_get "$1" dm_seq)
+  [ -z "$(meta_get "$1" "decided_${seq:-0}")" ]
 }
 
 # A review's answer to its needs-decision, from wherever the user gave it (a DM
