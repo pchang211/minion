@@ -1,5 +1,6 @@
 # A review's Slack card (Block Kit blocks), from the worker's findings.json.
 # Args: $id (task), $st (needs-decision|done), $seq (dm_seq), $pr (review_pr),
+# $open (whether a decision is unanswered),
 # $origin (mrkdwn: who asked or where it started; minion's own text).
 # Everything from findings.json is PR-derived and untrusted: it is escaped for
 # mrkdwn, and only github.com URLs become links.
@@ -14,7 +15,7 @@ def ref: ($pr | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\
 | [$raised[] | select(.sev == "HIGH" or .sev == "MEDIUM")] as $big
 | ([.posted[]? | .findings | length] | add // 0) as $np
 | [.posted[]? | .url | gh | select(. != null)] as $urls
-| ($st == "needs-decision" and ($ask | length) > 0) as $asking
+| ($open and ($ask | length) > 0) as $asking
 | $ask[0:10] as $boxes
 | ($pr | gh) as $prlink
 | [
@@ -28,7 +29,7 @@ def ref: ($pr | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\
       + (if (.risk_reason | str) != "" then " — \(.risk_reason | esc | cut(500))" else "" end)
       + "\n"
       + (if $np > 0 then "Posted \($np) comment(s)" + (if ($urls | length) > 0 then ": " + ($urls | map("<\(.)|review>") | join(", ")) else "" end)
-         elif $st == "done" then "No comments posted"
+         elif $st == "done" and ($open | not) then "No comments posted"
          else "Nothing posted yet" end))}}
   ]
 + (if $asking then

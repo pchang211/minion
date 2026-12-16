@@ -944,11 +944,15 @@ cmd_send() {  # <id|supervisor> <text...>
 }
 
 send_worker() {  # <id> <text>: deliver to a worker as is
-  local id=$1 text=$2
+  local id=$1 text=$2 reopen=1
   # A worker that reported done but still runs takes a new turn on this message:
   # mark it working again, in its status file too, until it reports. Written
   # before the doorbell so its next report always lands after this line.
-  if [ "$(meta_get "$id" state)" = done ] && [ "$(meta_get "$id" archived)" != 1 ] \
+  # Questions leave the review result intact. Only a re-review starts new work.
+  if [ "$(meta_get "$id" kind)" = review ]; then
+    case "$text" in re-review*) ;; *) reopen=0 ;; esac
+  fi
+  if [ "$reopen" = 1 ] && [ "$(meta_get "$id" state)" = done ] && [ "$(meta_get "$id" archived)" != 1 ] \
     && host_tmux_alive "$(meta_get "$id" host)" "minion-$id"; then
     host_run "$(meta_get "$id" host)" "$(meta_get "$id" task_dir)/status" <<'EOF' && meta_set "$id" state working
 echo "$(date +%s) working: new message after done" >> "$1"

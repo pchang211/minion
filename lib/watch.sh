@@ -67,11 +67,13 @@ slack_quiet() {  # <id>
   case "$ch" in D*) return 1 ;; esac
 }
 
-# A review's decisions and results also go to the owner's Slack DM (slack_dm_wanted,
+# A review's decisions, results and answers also go to the owner's Slack DM (slack_dm_wanted,
 # lib/slack.sh); the supervisor's line then says so, and it still relays them as usual.
 forward_event() {  # <id> <state> <message> [follow-up 0|1]
   local id=$1 st=$2 msg=$3 followup=${4:-0} dm=''
   case "$st:$followup" in
+    answer:1)
+      slack_dm_answer "$id" "$msg" && dm="sent to the user's Slack DM" ;;
     needs-decision:*|done:*|blocked:*|failed:*|note:1)
       slack_dm_wanted "$id" && slack_dm_event "$id" "$st" "$msg" "$followup" && dm="sent to the user's Slack DM" ;;
   esac
@@ -80,6 +82,7 @@ forward_event() {  # <id> <state> <message> [follow-up 0|1]
     return 0
   fi
   sup_post "[$id] $st: $msg${dm:+ [$dm]}"
+  [ "$st" = answer ] && return 0   # Review answers use the DM route above.
   # Once minion has posted a task's final "finished" message, the worker's own
   # "done" line after it says nothing new, so it goes to the supervisor only.
   [ "$st" = done ] && [ "$(meta_get "$id" slack_final)" = 1 ] && return 0
@@ -125,7 +128,7 @@ parse_status_line() {  # <line> -> STATUS_STATE and STATUS_MESSAGE, or return 1
   case "$rest" in *:*) ;; *) return 1 ;; esac
   STATUS_STATE=$(printf '%s' "${rest%%:*}" | tr -d ' ')
   STATUS_MESSAGE=${rest#*: }
-  case "$STATUS_STATE" in working|paused|needs-decision|blocked|pr|ready|done|failed) ;; *) STATUS_STATE=note ;; esac
+  case "$STATUS_STATE" in working|paused|needs-decision|blocked|pr|ready|done|failed|answer) ;; *) STATUS_STATE=note ;; esac
 }
 
 handle_status_line() {  # <id> <line>
@@ -133,7 +136,15 @@ handle_status_line() {  # <id> <line>
   parse_status_line "$2" || return 0
   st=$STATUS_STATE; msg=$STATUS_MESSAGE; kind=$(meta_get "$id" kind)
   if [ "$kind" = review ]; then
+    if [ "$st" = done ] && review_decision_open "$id"; then
+      if [ -z "$(meta_get "$id" legacy_review_answer)" ]; then
+        log "review $id used the legacy template: treating done during an open decision as answer"
+        meta_set "$id" legacy_review_answer 1
+      fi
+      st=answer
+    fi
     case "$st" in
+      answer) forward_event "$id" answer "$msg" 1; return ;;
       done|note)
         previous=$(meta_get "$id" state)
         case "$st:$previous" in
@@ -148,6 +159,8 @@ handle_status_line() {  # <id> <line>
         esac
         ;;
     esac
+  elif [ "$st" = answer ]; then
+    st=note
   fi
   [ "$st" = note ] || meta_set "$id" state "$st"
   # A ship's PRs are recorded only from its own `pr:` / `ready:` reports, so a PR
@@ -179,7 +192,9 @@ watch_task() {  # <id>
   if [ "$size" -gt "${off:-0}" ]; then
     # Reviews already finished before review_done was recorded have a done
     # line in the mirror. Check before adding the new batch to that history.
+    # Once a legacy answer is seen, mirrored done lines alone are ambiguous.
     if [ "$(meta_get "$id" kind)" = review ] && [ -z "$(meta_get "$id" review_done)" ] &&
+       [ -z "$(meta_get "$id" legacy_review_answer)" ] &&
        grep -Eq '^[0-9]+ +done *:' "$TASKS_DIR/$id/status" 2>/dev/null; then
       meta_set "$id" review_done 1
     fi

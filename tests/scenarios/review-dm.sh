@@ -20,7 +20,7 @@ DMLIB "handle_status_line rd1 '1 $RDQ'"
 check "a quiet review's needs-decision starts one DM thread for it, and nothing in the shared thread" '[ "$(cat "$T/dm.slack")" = "post|DOWN|-|*Review needs your call* · ${RDQ#needs-decision: }" ] && [ "$(RDM rd1 slack_dm_ts)" = 50.1 ]'
 check "... the supervisor's line says it went to the DM as well" 'grep -rqF "[rd1] $RDQ [quiet: not posted to the shared Slack thread CREV:8.1; sent to the user'"'"'s Slack DM]" "$MINION_HOME/supervisor/inbox"'
 check "... and each question a review asks is numbered" '[ "$(RDM rd1 dm_seq)" = 1 ]'
-DMLIB "handle_status_line rd1 '2 done: posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)'"
+DMLIB "meta_set rd1 decided_1 'cli|1|10:00|post: 1'; handle_status_line rd1 '2 done: posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)'"
 check "its later lines are replies in that thread, and the root says where things stand" '[ "$(sed -n 3p "$T/dm.slack")" = "post|DOWN|50.1|*Review done* · posted 1 more comment(s) (https://github.com/example/demo/pull/5#pullrequestreview-9)" ] && sed -n 2p "$T/dm.slack" | grep -qF "update|DOWN|50.1|*Review needs your call* · review of https://github.com/example/demo/pull/5: risk MEDIUM;" && sed -n 2p "$T/dm.slack" | grep -qF "~Now: done: posted 1 more comment(s)"'
 RDMETA rd2
 : > "$T/dm.slack"; DMLIB "handle_status_line rd2 '3 done: risk LOW; no concerns found'"
@@ -159,12 +159,49 @@ CARDLIB "slack_dm_retry rdh"
 check "retrying a repeated done still sends a plain reply" '
   [ "$(tail -n 1 "$T/card.slack")" = "post|DOWN|60.1|*Review done* · The other case is covered too. <https://github.com/example/demo/pull/5>|" ] &&
   [ -z "$(RDM rdh dm_pending)" ] && [ "$(RDM rdh dm_card_ts)" = 60.1 ] && ! grep -q "^post|CREV|" "$T/card.slack"'
+: > "$T/card.slack"
+CARDLIB "handle_status_line rdh '20 answer: Is it covered? Yes, in the retry test.'"
+check "a quiet review's answer after done goes only to its DM thread and the supervisor" '
+  [ "$(cat "$T/card.slack")" = "post|DOWN|60.1|*Review answer* · Is it covered? Yes, in the retry test. <https://github.com/example/demo/pull/5>|" ] &&
+  [ "$(RDM rdh state)" = done ] && [ "$(RDM rdh review_done)" = 1 ] &&
+  grep -rqF "[rdh] answer: Is it covered? Yes, in the retry test. [quiet:" "$MINION_HOME/supervisor/inbox"'
 
 RDMETA rdg 'slack_channel=D3
 slack_ts=8.1
 '; FINDINGS rdg 1
 : > "$T/card.slack"; CARDLIB "handle_status_line rdg '20 $RDQ'"
 check "a review whose thread is the DM gets its card there, in place of the plain line" '[ "$(cut -d"|" -f1-3 "$T/card.slack")" = "post|D3|8.1" ] && CARD 1 | jq -e "any(.[]; .block_id == \"answer\")" >/dev/null && [ -z "$(RDM rdg slack_dm_ts)" ] && [ "$(RDM rdg dm_card_ts)" = 60.1 ]'
+cp "$MINION_HOME/tasks/rdg/dm_card.json" "$T/open-card.json"
+cp "$MINION_HOME/tasks/rdg/meta" "$T/open-meta"
+jq '.posted = []' "$T/rdtask/rdg/findings.json" > "$T/no-posts.json"
+mv "$T/no-posts.json" "$T/rdtask/rdg/findings.json"
+check "even a done card keeps the decision controls while the finding is unanswered" '
+  LIB slack_dm_card rdg done | jq -e "any(.[]; .block_id == \"answer\") and
+    any(.[]; .text.text? == \"*Your call (1)*\") and (.[2].text.text | endswith(\"Nothing posted yet\"))" >/dev/null'
+# Capture the Slack API payloads using the real post and update functions.
+ANSWERAPI() { DM="$T/answer.jsonl" LIB eval '
+  SLACK_ENABLED=1
+  slack_api() { jq -c --arg method "$1" ". + {method: \$method}" <<< "$2" >> "$DM"; echo "{\"ts\":\"61.1\"}"; }
+  '"$1"; }
+ANSWERAPI "handle_status_line rdg '21 answer: Is it required? No: older records may omit it.';
+           handle_status_line rdg '22 answer: What about new records? Yes, they have it.'"
+check "two answers make exactly two plain Slack replies in the existing thread" '
+  jq -se '"'"'[.[] | [.method,.channel,.thread_ts,.text,has("blocks")]] == [
+    ["chat.postMessage","D3","8.1","*Review answer* · Is it required? No: older records may omit it. <https://github.com/example/demo/pull/5>",false],
+    ["chat.postMessage","D3","8.1","*Review answer* · What about new records? Yes, they have it. <https://github.com/example/demo/pull/5>",false]]'"'"' "$T/answer.jsonl" >/dev/null &&
+  grep -rqF "[rdg] answer: Is it required? No: older records may omit it." "$MINION_HOME/supervisor/inbox" &&
+  cmp -s "$T/open-card.json" "$MINION_HOME/tasks/rdg/dm_card.json" &&
+  cmp -s "$T/open-meta" "$MINION_HOME/tasks/rdg/meta"'
+: > "$T/answer.jsonl"
+ANSWERAPI "handle_status_line rdg '23 done: Is it required? No, it is optional.'"
+check "a legacy done is a plain answer and leaves the open decision and card in place" '
+  jq -se '"'"'length == 1 and (.[0] | .method == "chat.postMessage" and .channel == "D3" and .thread_ts == "8.1" and
+    .text == "*Review answer* · Is it required? No, it is optional. <https://github.com/example/demo/pull/5>" and (has("blocks") | not))'"'"' "$T/answer.jsonl" >/dev/null &&
+  [ "$(RDM rdg state)" = needs-decision ] && [ "$(RDM rdg dm_seq)" = 1 ] &&
+  [ -z "$(RDM rdg decided_1)" ] && [ -z "$(RDM rdg review_done)" ] &&
+  cmp -s "$T/open-card.json" "$MINION_HOME/tasks/rdg/dm_card.json"'
+FINDINGS rdg 1
+CARDLIB "meta_set rdg decided_1 'slack-dm|20|10:00|post: 3'"
 CARDLIB "handle_status_line rdg '21 done: Posted one comment.'"
 rdg_card=$(RDM rdg dm_card_ts)
 check "the first done after a decision still posts a result card" '
@@ -176,6 +213,12 @@ check "a follow-up after returning to working replies in the bound DM and edits 
   [ "$(sed -n 2p "$T/card.slack")" = "post|D3|8.1|*rdg* · done: The retry stops at three attempts. <https://github.com/example/demo/pull/5>|" ] &&
   [ "$(RDM rdg dm_card_ts)" = "$rdg_card" ] && [ "$(wc -l < "$T/card.slack" | tr -d " ")" = 2 ]'
 check "the review brief has the worker write findings.json before each decision or result" 'B=$ROOT/templates/dod-review.md; grep -q "^# Write findings.json" "$B" && grep -q "Before every .needs-decision:. or .done:. report" "$B" && grep -q "\"action\": \"decide\"" "$B"'
+check "the review brief uses self-contained answers before or after a result and preserves pending decisions" '
+  B=$ROOT/templates/dod-review.md
+  grep -F "before or after the review result and whether or not a decision is pending" "$B" |
+    grep -F "answer: <the answer>" | grep -F "brief quote or restatement" |
+    grep -F "self-contained" | grep -qF "Leave the earlier result and any pending decisions as they are" &&
+  ! grep -q "put the answer itself in your .done:" "$B"'
 # A quiet review's result line: proposed in the DM with buttons, posted to the shared thread once
 LINELIB() { DM="$T/line.slack" LIB eval "SLACK_ENABLED=1; SLACK_BOT_TOKEN=x; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" \"\${4:-}\" >> \"\$DM\"; echo 70.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; }; $1"; }
 RDMETA rdl 'slack_channel=CREV

@@ -25,6 +25,7 @@ expect_status() {
 
 expect_status '42 needs-decision: review: choose #2' 'status preserves colons in report text' 'needs-decision|review: choose #2'
 expect_status '42 ready : PR waiting' 'status permits spaces before the separator' 'ready|PR waiting'
+expect_status '42 answer: Always present? No: older records can omit it.' 'status recognizes an answer' 'answer|Always present? No: older records can omit it.'
 expect_status '42 watcher: something happened' 'unknown status is a note' 'note|something happened'
 expect_status '42 text without a separator' 'status ignores a line without a separator' ignored
 
