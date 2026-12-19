@@ -63,7 +63,7 @@ It borrows [firstmate](https://github.com/kunchenguid/firstmate)'s supervision m
 ```
 config            shell key=value settings (agents, flags, intervals, Slack switch)
 secrets           Slack tokens, mode 600 (optional)
-projects.conf     <name> <git url> [default host|-] [base branch|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..]
+projects.conf     <name> <git url> [default host|-] [base branch|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..] [report-skill=..]
 hosts.conf        <name> coder:<workspace>     ("local" is implicit)
 supervisor/       the supervisor's working folder (kept apart from host/, because agents
                   load instruction files from parent folders and local worktrees live in host/)
@@ -88,6 +88,7 @@ tasks/<id>/report.md   research or review output
 tasks/<id>/report.html a research task's report page: the same report as one self-contained page
 tasks/<id>/review-skill/   a review task's copy of its review skill
 tasks/<id>/pr-skill/       a ship task's copy of its PR-writing skill
+tasks/<id>/report-skill/   a research task's copy of its report-writing skill
 ```
 
 Because the layout is identical, host differences live in one place: `host_run` runs a bash script on the host (locally or through `coder ssh <ws> -- bash -s`).
@@ -119,7 +120,9 @@ A ship task is one atomic chunk of work, which may land as a series of PRs: a co
 
 ### Research report pages
 
-A research task writes its report twice, as one artifact in two formats: `report.md`, which the supervisor reads (`minion report <id>`) and you download, and `report.html`, the same report as one page for you to read in a browser. The definition of done (`templates/dod-research.md`) asks for the same content in both (the same answer, findings, evidence, open questions and recommendation, in the same sections and order), letting only presentation differ, and for the page to be one self-contained file: inline `<style>`, no `<script>`, nothing fetched (diagrams as inline SVG), the answer first, readable in light and dark mode and on a narrow window. It is written by the worker on its host, so it works the same for Claude and Codex and for Coder workers, and nothing leaves the machine.
+A research task writes one report in two formats. The supervisor reads `report.md` with `minion report <id>` and you can download it. You can view `report.html` in a browser. Both versions have the same content, sections, and order. The brief puts a Summary of one to three short sentences or bullets immediately after the title in both formats. The summary gives the answer, the strongest supporting fact where helpful, and the next step if any. The body keeps the main findings concise and places optional reproduction steps, logs, and detailed evidence below them. The page uses inline `<style>`, no scripts or external assets, and inline SVG for diagrams with a matching description in Markdown. It must be readable in light and dark mode and on a narrow window. The worker writes both files on its host and reports `done: <one-line answer>`.
+
+A research task chooses a report-writing skill by `--report-skill`, then the project's `report-skill=`, then `REPORT_SKILL`. Empty config and `none` use the built-in workflow. Spawn uses the same loader as PR writing. It looks in the worker host's `~/.claude/skills`, then `~/.agents/skills`, then `.claude/skills` on fetched `origin/<base>`, and copies the selected folder to `tasks/<id>/report-skill/`. Host-installed symlinks are dereferenced when copied. A repository skill must have a regular `SKILL.md` and no symlinks. Spawn refuses a missing explicit skill and warns and uses the built-in workflow for missing project or config defaults. The record stores `report_skill` and `report_skill_from` (user, project, builtin). The brief scopes the skill to writing the report and applies the same report requirements with or without it.
 
 - **Fetching.** `minion report <id> --html` copies the page into `$MINION_HOME/tasks/<id>/report.html` (through `host_run ... cat`, via a `.tmp` file and `mv`) and prints that path; `--open` then opens it with `open` on macOS or `xdg-open` elsewhere. While the task is live it fetches again on every call, since the worker may rewrite it; a cleaned-up task uses the copy `minion done` made (it caches the page next to `report.md`; a missing page doesn't hold up cleanup). A missing page says `<id> has no report page yet`; the host checks the size first and refuses a page over 5 MB.
 - **View and download.** Viewing opens the HTML page; downloading saves the markdown, `report.md`, which every research and review task writes (a review writes no page). So the TUI and the web page offer download for research and review tasks, and view only for research tasks.
