@@ -14,14 +14,15 @@ render_tpl() {  # <file>
   }' "$1"
 }
 
-# ---- projects.conf: <name> <url> [host|-] [base|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..] ----
+# ---- projects.conf: <name> <url> [host|-] [base|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..] [report-skill=..] ----
 # clone=<path>: an existing checkout on the host to add worktrees from, instead of
 # minion's own clone in <host root>/projects/<name>. "~/" means the host's home.
 # review=<skill>: the review skill for review tasks (none = the built-in review).
 # pr-skill=<skill>: the PR-writing skill for ship tasks (none = built-in).
-project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P_REVIEW P_PR_SKILL
+# report-skill=<skill>: the report-writing skill for research tasks (none = built-in).
+project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P_REVIEW P_PR_SKILL P_REPORT_SKILL
   local line tok n=0
-  P_URL='' P_HOST='' P_BASE='' P_AGENT='' P_MODEL='' P_CLONE='' P_REVIEW='' P_PR_SKILL=''
+  P_URL='' P_HOST='' P_BASE='' P_AGENT='' P_MODEL='' P_CLONE='' P_REVIEW='' P_PR_SKILL='' P_REPORT_SKILL=''
   line=$(conf_lookup "$MINION_HOME/projects.conf" "$1") || return 1
   for tok in $line; do
     case "$tok" in
@@ -30,6 +31,7 @@ project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P
       clone=*) P_CLONE=${tok#clone=} ;;
       review=*) P_REVIEW=${tok#review=} ;;
       pr-skill=*) P_PR_SKILL=${tok#pr-skill=} ;;
+      report-skill=*) P_REPORT_SKILL=${tok#report-skill=} ;;
       *) n=$((n + 1)); [ "$tok" = - ] && continue
          case $n in 1) P_URL=$tok ;; 2) P_HOST=$tok ;; 3) P_BASE=$tok ;; esac ;;
     esac
@@ -133,7 +135,7 @@ EOF
 }
 
 cmd_spawn() {
-  local id='' kind=ship project='' host='' agent='' model='' base='' task='' wmode='' pr_url='' rskill='' rskill_flag=0 pskill='' pskill_flag=0 summary=
+  local id='' kind=ship project='' host='' agent='' model='' base='' task='' wmode='' pr_url='' rskill='' rskill_flag=0 pskill='' pskill_flag=0 report_skill='' report_skill_flag=0 summary=
   id=${1:-}; shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -150,10 +152,11 @@ cmd_spawn() {
       --pr) pr_url=$2; shift 2 ;;
       --review-skill) rskill=$2; rskill_flag=1; shift 2 ;;
       --pr-skill) [ $# -ge 2 ] || die "--pr-skill requires a skill name or none"; pskill=$2; pskill_flag=1; shift 2 ;;
+      --report-skill) [ $# -ge 2 ] || die "--report-skill requires a skill name or none"; report_skill=$2; report_skill_flag=1; shift 2 ;;
       *) die "spawn: unknown option $1" ;;
     esac
   done
-  valid_id "$id" || die "usage: minion spawn <id> --kind ship|research|review --project <name> --task <text> [--summary <text>] [--pr <url>] [--review-skill <name>|none] [--pr-skill <name>|none] [--host h] [--agent a] [--model m] [--base b]  (id: lowercase letters, digits, dashes)"
+  valid_id "$id" || die "usage: minion spawn <id> --kind ship|research|review --project <name> --task <text> [--summary <text>] [--pr <url>] [--review-skill <name>|none] [--pr-skill <name>|none] [--report-skill <name>|none] [--host h] [--agent a] [--model m] [--base b]  (id: lowercase letters, digits, dashes)"
   [ "$id" = supervisor ] && die "'supervisor' is reserved"
   task_exists "$id" && die "task $id already exists"
   case "$kind" in ship|research|review) ;; *) die "--kind must be ship, research or review" ;; esac
@@ -166,6 +169,7 @@ cmd_spawn() {
     [ "$rskill_flag" = 0 ] || die "--review-skill is only for --kind review"
   fi
   [ "$kind" = ship ] || [ "$pskill_flag" = 0 ] || die "--pr-skill is only for --kind ship"
+  [ "$kind" = research ] || [ "$report_skill_flag" = 0 ] || die "--report-skill is only for --kind research"
   [ -n "$task" ] || die "--task or --task-file is required"
   [ -n "$project" ] || die "--project is required (see: minion projects)"
   # The summary the UIs show, set once here and never changed: the flag's text,
@@ -183,6 +187,9 @@ cmd_spawn() {
     ship)
       if [ "$pskill_flag" = 0 ]; then pskill=${P_PR_SKILL:-${PR_SKILL:-}}; fi
       skill=$pskill skill_flag=$pskill_flag skill_dir=pr-skill skill_label=PR-writing ;;
+    research)
+      if [ "$report_skill_flag" = 0 ]; then report_skill=${P_REPORT_SKILL:-${REPORT_SKILL:-}}; fi
+      skill=$report_skill skill_flag=$report_skill_flag skill_dir=report-skill skill_label=report-writing ;;
   esac
   [ "$skill" = none ] && skill=''
   [ -z "$skill" ] || valid_skill_name "$skill" || die "bad $skill_label skill name $skill"
@@ -272,7 +279,7 @@ if [ -n "$skill_dir" ]; then
     if [ "$src" = builtin ] && git -C "$clone" cat-file -e "$ref:$path/SKILL.md" 2>/dev/null; then
       mkdir -p "$tmp"
       (set -o pipefail; git -C "$clone" archive "$ref" "$path" | tar -x -C "$tmp")
-      if [ "$skill_dir" = pr-skill ]; then
+      if [ "$skill_dir" = pr-skill ] || [ "$skill_dir" = report-skill ]; then
         links=$(find "$tmp/$path" -type l -print)
         if [ ! -f "$tmp/$path/SKILL.md" ] || [ -n "$links" ]; then
           rm -rf "$tmp"
@@ -307,8 +314,13 @@ EOF
   clone=$(printf '%s\n' "$out" | sed -n 3p); head=$(printf '%s\n' "$out" | sed -n 4p); src=$(printf '%s\n' "$out" | sed -n 5p)
   wt="$root/worktrees/$id"; tdir="$root/tasks/$id"
   if [ -n "$skill" ] && [ "$src" = builtin ]; then
-    if [ "$kind" = review ]; then warn "review skill $skill not found on $host; using the built-in review"
-    else warn "PR-writing skill $skill not found on $host; using the built-in draft PR workflow"; fi
+    local builtin_workflow
+    case "$kind" in
+      review) builtin_workflow=review ;;
+      ship) builtin_workflow="draft PR workflow" ;;
+      research) builtin_workflow="research report workflow" ;;
+    esac
+    warn "$skill_label skill $skill not found on $host; using the built-in $builtin_workflow"
     skill=''
   fi
 
@@ -324,12 +336,13 @@ EOF
     # Never pr= for a review: that key is the task's own PR (lib/prs.sh).
     [ "$kind" = review ] && printf 'review_pr=%s\nreview_state=%s\nreview_head=%s\nreview_skill=%s\nreview_skill_from=%s\n' "$pr_url" "$st" "$head" "$skill" "$src"
     [ "$kind" = ship ] && printf 'pr_skill=%s\npr_skill_from=%s\n' "$skill" "$src"
+    [ "$kind" = research ] && printf 'report_skill=%s\nreport_skill_from=%s\n' "$skill" "$src"
     printf 'created=%s\nstate=starting\nspawn_pid=%s\nstatus_off=0\nrings=0\n' "$(now)" "$$"
   } > "$meta.tmp.$$" && mv "$meta.tmp.$$" "$meta" || die "could not write the task record"
 
   export TPL_ID=$id TPL_KIND=$kind TPL_PROJECT=$project TPL_BRANCH=$branch TPL_BASE=$base
   export TPL_WORKTREE=$wt TPL_TASK_DIR=$tdir TPL_STATUS="$tdir/status" TPL_INBOX="$tdir/inbox" TPL_MAX_PRS=$MAX_PRS
-  export TPL_TASK=$task TPL_PR_URL='' TPL_PR_NUMBER='' TPL_PR_HEAD='' TPL_PR_REPO='' TPL_PR_STATE='' TPL_REVIEW_HOW='' TPL_PR_HOW=''
+  export TPL_TASK=$task TPL_PR_URL='' TPL_PR_NUMBER='' TPL_PR_HEAD='' TPL_PR_REPO='' TPL_PR_STATE='' TPL_REVIEW_HOW='' TPL_PR_HOW='' TPL_REPORT_HOW=''
   if [ "$kind" = review ]; then
     export TPL_PR_URL=$pr_url TPL_PR_NUMBER=$pr_num TPL_PR_HEAD=$head TPL_PR_REPO=$pr_repo TPL_PR_STATE=$st
     if [ "$src" = builtin ]; then TPL_REVIEW_HOW=$(render_tpl "$MINION_ROOT/templates/review-how-builtin.md")
@@ -342,6 +355,13 @@ EOF
       TPL_PR_HOW="Read \`$tdir/pr-skill/SKILL.md\` and the resources it references in that folder. Use that copy of the skill to write and open each PR. Follow this brief for draft status, reporting, approval, and babysitting."
     fi
     export TPL_PR_HOW
+  else
+    if [ "$src" = builtin ]; then
+      TPL_REPORT_HOW='After the Summary, present the main findings with the evidence needed to support them. Include open questions or recommendations where they help the reader act.'
+    else
+      TPL_REPORT_HOW="Read \`$tdir/report-skill/SKILL.md\` and the resources it references in that folder. Use that copy only to write the research report. The requirements below take precedence over the skill."
+    fi
+    export TPL_REPORT_HOW
   fi
   TPL_DOD=$(render_tpl "$MINION_ROOT/templates/dod-$kind.md"); export TPL_DOD
   TPL_INBOX_RULES=$(render_tpl "$MINION_ROOT/templates/inbox-$wmode.md"); export TPL_INBOX_RULES
