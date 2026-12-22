@@ -212,7 +212,7 @@ check "a follow-up after returning to working replies in the bound DM and edits 
   [ "$(sed -n 1p "$T/card.slack" | cut -d"|" -f1-3)" = "update|D3|$rdg_card" ] &&
   [ "$(sed -n 2p "$T/card.slack")" = "post|D3|8.1|*rdg* · done: The retry stops at three attempts. <https://github.com/example/demo/pull/5>|" ] &&
   [ "$(RDM rdg dm_card_ts)" = "$rdg_card" ] && [ "$(wc -l < "$T/card.slack" | tr -d " ")" = 2 ]'
-check "the review brief has the worker write findings.json before each decision or result" 'B=$ROOT/templates/dod-review.md; grep -q "^# Write findings.json" "$B" && grep -q "Before every .needs-decision:. or .done:. report" "$B" && grep -q "\"action\": \"decide\"" "$B"'
+check "the review brief has the worker write findings.json before each decision or result" 'B=$ROOT/templates/dod-review.md; grep -q "^# Write findings.json" "$B" && grep -q "Before every .needs-decision:. or .done:. report" "$B" && grep -q "\"action\": \"{{REVIEW_ACTION}}\"" "$B"'
 check "the review brief uses self-contained answers before or after a result and preserves pending decisions" '
   B=$ROOT/templates/dod-review.md
   grep -F "before or after the review result and whether or not a decision is pending" "$B" |

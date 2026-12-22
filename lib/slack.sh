@@ -127,14 +127,17 @@ cmd_slack() {
 
 slack_dm_ready() { [ -s "$STATE_DIR/slack.dm" ]; }   # the bridge has opened the owner's DM
 
-slack_dm_wanted() {  # <id>
-  local kind k
-  [ "$SLACK_ENABLED" = 1 ] || return 1
-  kind=$(meta_get "$1" kind)
-  [ "$kind" = review ] || return 1                    # version 1: reviews only
-  case "$(meta_get "$1" slack_channel)" in D*) [ -n "$(meta_get "$1" slack_ts)" ] && return 1 ;; esac
-  for k in $(printf '%s' "${SLACK_DM_KINDS:-}" | tr ',' ' '); do [ "$k" = "$kind" ] && return 0; done
+slack_review_dm_configured() {
+  local k
+  for k in $(printf '%s' "${SLACK_DM_KINDS:-}" | tr ',' ' '); do [ "$k" = review ] && return 0; done
   return 1
+}
+
+slack_dm_wanted() {  # <id>
+  [ "$SLACK_ENABLED" = 1 ] || return 1
+  [ "$(meta_get "$1" kind)" = review ] || return 1                    # version 1: reviews only
+  case "$(meta_get "$1" slack_channel)" in D*) [ -n "$(meta_get "$1" slack_ts)" ] && return 1 ;; esac
+  slack_review_dm_configured
 }
 
 slack_dm_label() {  # <state>
@@ -169,7 +172,7 @@ EOF
       and ((.posted // []) | type) == "array"
       and all(.findings[]; type == "object" and (.n | type) == "number" and .n == (.n | floor)
         and (.sev | one_of(["HIGH", "MEDIUM", "LOW", "NIT"]))
-        and (.action | one_of(["decide", "posted", "already_raised", "skipped"]))))' 2>/dev/null \
+        and (.action | one_of(["decide", "posted", "already_raised", "skipped", "report_only"]))))' 2>/dev/null \
     || { log "findings.json of $1 is not valid; its Slack message is plain text"; return 1; }
 }
 
@@ -198,7 +201,7 @@ slack_dm_card() {  # <id> <state> [refresh]
     fi
   fi
   printf '%s' "$f" | jq -c --arg id "$1" --arg st "$2" --arg seq "$(meta_get "$1" dm_seq)" --argjson open "$open" \
-    --arg approval "$approval" --arg pr "$(meta_get "$1" review_pr)" --arg origin "$origin" -f "$MINION_ROOT/lib/review-card.jq" 2>/dev/null \
+    --arg report "$(meta_get "$1" review_report)" --arg approval "$approval" --arg pr "$(meta_get "$1" review_pr)" --arg origin "$origin" -f "$MINION_ROOT/lib/review-card.jq" 2>/dev/null \
     || log "could not render the Slack card for $1; its message is plain text"
 }
 
@@ -340,7 +343,9 @@ slack_dm_requested() {  # <id> <user>
   slack_dm_wanted "$id" && slack_dm_ready || return 0
   [ -z "$(meta_get "$id" slack_dm_ts)" ] || return 0
   ch=$(meta_get "$id" slack_channel); ts=$(meta_get "$id" slack_ts); pr=$(meta_get "$id" review_pr)
-  slack_dm_post "$id" "<@$who> asked for a review of <$pr> in <#$ch> (<https://slack.com/archives/$ch/p${ts//./}|their thread>). I'm on it; what it finds, and any call for you, will follow in this thread." "" \
+  local next="what it finds, and any call for you, will follow in this thread."
+  [ "$(meta_get "$id" review_report)" != 1 ] || next="the review report will follow in this thread."
+  slack_dm_post "$id" "<@$who> asked for a review of <$pr> in <#$ch> (<https://slack.com/archives/$ch/p${ts//./}|their thread>). I'm on it; ${next}" "" \
     || warn "could not DM the owner about $id"
 }
 

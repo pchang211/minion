@@ -83,15 +83,15 @@ wait_for 15 'idle rv1 needs-decision'
 LIB meta_set rv1 slack_channel DREV
 LIB meta_set rv1 slack_ts 8.1
 review_dm() {
-  MINION_ROOT="$ROOT" python3 -IB - "$ROOT/slack" "$1" <<'PY'
+  MINION_ROOT="$ROOT" python3 -IB - "$ROOT/slack" "$1" "${2:-rv1}" "${3:-8.1}" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import bridge
 
 event = dict(type="message", user="UOWN", channel="DREV", channel_type="im",
-             thread_ts="8.1", text=sys.argv[2])
+             thread_ts=sys.argv[4], text=sys.argv[2])
 routed = bridge.route(event, "UBOT", "UOWN", bridge.task_for_thread)
-assert routed == ("rv1", sys.argv[2]), routed
+assert routed == (sys.argv[3], sys.argv[2]), routed
 code, output = bridge.minion(*bridge.command(routed, "im"))
 assert code == 0, output
 PY
@@ -129,6 +129,92 @@ wait_for 15 'idle rv1 done && [ -s "$(RVT rv1)/report.md" ]'
 check "prune finishes a review that wrote its report" 'P --yes | grep -q "rv1 .*cleaned up: worker reported done"'
 check "cleanup deletes the review branch and keeps the report" '! git -C "$T/rvcheckout" rev-parse -q --verify refs/heads/minion/rv1 >/dev/null && "$M" report rv1 | grep -q "Answer: 42"'
 check "a review's report downloads as markdown (CLI and web)" '[ "$("$M" report rv1 --save "$T/dl")" = "$T/dl/rv1-report.md" ] && grep -q "Answer: 42" "$T/dl/rv1-report.md" && curl -s -D "$T/rv.h" -o "$T/rv.body" -b "$T/jar" "http://127.0.0.1:$PORT/report/rv1?download=1" && head -n 1 "$T/rv.h" | grep -q " 200" && cmp -s "$T/rv.body" "$T/dl/rv1-report.md" && grep -i "^content-disposition:" "$T/rv.h" | grep -q "filename=\"rv1-report.md\""'
+
+# Start the real watcher with offline Slack transport and commit-bound GitHub fixtures.
+"$M" down >/dev/null
+mv "$T/ghbin/gh" "$T/ghbin/gh-view"
+export REVIEW_FIXTURE_DIR="$T"
+jq --arg h "$PRHEAD" '.data.repository.pullRequest |=
+  (.headRefOid = $h | .statusCheckRollup.commit.oid = $h)' "$ROOT/tests/data/review-approval.json" > "$T/approval.json"
+cat > "$T/ghbin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "api --hostname github.com graphql "*)
+    echo read >> "$REVIEW_FIXTURE_DIR/approval.log"
+    cat "$REVIEW_FIXTURE_DIR/approval.json" ;;
+  "api --hostname github.com repos/acme/demo/pulls/7/reviews --method POST --input -")
+    payload=$(cat)
+    printf '%s\n' "$payload" >> "$REVIEW_FIXTURE_DIR/approval.log"
+    jq -c '{state: "APPROVED", commit_id, html_url: "https://github.com/acme/demo/pull/7#pullrequestreview-42"}' <<< "$payload" ;;
+  "api repos/acme/demo/pulls/7/reviews --method POST --input "*)
+    cat "$6" >> "$REVIEW_FIXTURE_DIR/comments.log" || exit 1
+    echo '{"html_url":"https://github.com/acme/demo/pull/7#pullrequestreview-17"}' ;;
+  *) exec "$(dirname "$0")/gh-view" "$@" ;;
+esac
+EOF
+# Stub transport only. The bridge routing below uses the real Python code.
+cat > "$T/ghbin/curl" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *https://slack.com/api/*) printf '%s\n' "${!#}" | jq -c . >> "$REVIEW_FIXTURE_DIR/slack.log"
+    echo '{"ok":true,"ts":"60.1"}' ;;
+  *) exec /usr/bin/curl "$@" ;;
+esac
+EOF
+cat > "$T/ghbin/slack-python" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" != -c ] || exit 0
+exec sleep 600
+EOF
+chmod +x "$T/ghbin/"{gh,curl,slack-python}
+printf 'SLACK_ENABLED=1\nSLACK_OWNER_ID=UOWN\nSLACK_PYTHON=%s\n' "$T/ghbin/slack-python" >> "$MINION_HOME/config"
+printf 'SLACK_BOT_TOKEN=fixture\nSLACK_APP_TOKEN=fixture\n' > "$MINION_HOME/secrets"
+echo DREV > "$MINION_HOME/state/slack.dm"
+"$M" up >/dev/null
+
+RV rv-report-blocker --kind review --project rva --pr "$RVU/7" --slack-thread CREV:9.1 >/dev/null
+wait_for 15 'idle rv-report-blocker done && [ -s "$T/slack.log" ] && grep -qF "[rv-report-blocker] done:" "$RV_INBOX"'
+check "a quiet review finishes without a question and delivers its private blocker only to the owner" '
+  [ "$(RVM rv-report-blocker review_report)" = 1 ] && [ -z "$(RVM rv-report-blocker dm_seq)" ] &&
+  grep -qF "| high | HIGH, MEDIUM | posted right away" "$(RVT rv-report-blocker)/brief.md" &&
+  grep -qF "Skip any finding that an existing review comment already raises" "$(RVT rv-report-blocker)/brief.md" &&
+  ! grep -qF "Your call:" "$(RVT rv-report-blocker)/brief.md" &&
+  RVM rv-report-blocker review_approval | grep -q "blocking findings" &&
+  grep -qF "[quiet: not posted to the shared Slack thread CREV:9.1" "$RV_INBOX" &&
+  jq -es "length == 1 and all(.[]; .channel == \"DREV\" and
+    any(.blocks[]; .text.text? | strings | contains(\"unresolved blocker\")) and
+    all(.blocks[]; .type != \"actions\"))" "$T/slack.log" &&
+  [ ! -e "$T/approval.log" ] && [ ! -e "$T/comments.log" ]'
+"$M" done rv-report-blocker --discard >/dev/null
+
+RV rv-report-posted --kind review --project rva --pr "$RVU/7" --slack-thread DREV:9.2 >/dev/null
+wait_for 15 'idle rv-report-posted done && grep -q "pullrequestreview-17" "$T/slack.log"'
+check "a review started in the Slack DM reports the posted finding and its review link and keeps deduplicated findings private" '
+  [ -z "$(RVM rv-report-posted dm_seq)" ] &&
+  jq -es "length == 1 and .[0].event == \"COMMENT\"" "$T/comments.log" &&
+  jq -es "any(.[]; .channel == \"DREV\" and .thread_ts == \"9.2\" and
+    any(.blocks[]; .text.text? | strings | contains(\"pullrequestreview-17\") and contains(\"Retries indefinitely\")) and
+    any(.blocks[]; .text.text? | strings | contains(\"Data could be lost\") and contains(\"already raised by dev\")) and
+    all(.blocks[]; .type != \"actions\"))" "$T/slack.log"'
+"$M" done rv-report-posted --discard >/dev/null
+
+RV rv-report-ok --kind review --project rva --pr "$RVU/7" >/dev/null
+wait_for 15 'idle rv-report-ok done && grep -q "pullrequestreview-42" "$T/slack.log" && grep -qF "[rv-report-ok] done:" "$RV_INBOX"'
+check "an opted-in terminal review with Slack DMs auto-approves with a private non-blocking note and no GitHub comments" '
+  [ "$(RVM rv-report-ok review_report)" = 1 ] && [ -z "$(RVM rv-report-ok dm_seq)" ] &&
+  tail -n 1 "$T/approval.log" | jq -e --arg h "$PRHEAD" ".event == \"APPROVE\" and .commit_id == \$h" >/dev/null &&
+  grep -qF "GitHub approval submitted" "$RV_INBOX" &&
+  jq -es "length == 1" "$T/comments.log" >/dev/null &&
+  jq -es "any(.[]; .channel == \"DREV\" and
+    any(.blocks[]; .text.text? | strings | contains(\"No comments posted\")) and
+    any(.blocks[]; .text.text? | strings | contains(\"Private &lt;retry note&gt;\")) and
+    all(.blocks[]; .type != \"actions\"))" "$T/slack.log"'
+review_dm 'What about new records?' rv-report-ok 60.1
+wait_for 15 'turn_finished rv-report-ok 2 && grep -qF "[rv-report-ok] answer:" "$RV_INBOX"'
+check "the Slack bridge routes review follow-up questions without opening a comment decision" '
+  turn_finished rv-report-ok 2 && idle rv-report-ok done && [ -z "$(RVM rv-report-ok dm_seq)" ] &&
+  grep -qF "[rv-report-ok] answer:" "$RV_INBOX" && [ "$(grep -c ^read$ "$T/approval.log")" = 1 ]'
+"$M" done rv-report-ok --discard >/dev/null
 
 # Review workers may post their review: Claude gets allow rules scoped to the PR (the auto-mode classifier can't refuse it)
 SETTINGS() {  # <launch command>: print its --settings JSON

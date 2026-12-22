@@ -136,7 +136,7 @@ EOF
 }
 
 cmd_spawn() {
-  local id='' kind=ship project='' host='' agent='' model='' base='' task='' wmode='' pr_url='' rskill='' rskill_flag=0 pskill='' pskill_flag=0 report_skill='' report_skill_flag=0 summary=
+  local id='' kind=ship project='' host='' agent='' model='' base='' task='' wmode='' pr_url='' rskill='' rskill_flag=0 pskill='' pskill_flag=0 report_skill='' report_skill_flag=0 summary= slack_thread='' review_report=0
   id=${1:-}; shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -151,13 +151,14 @@ cmd_spawn() {
       --task-file) task=$(cat "$2") || die "cannot read $2"; shift 2 ;;
       --summary) summary=$2; shift 2 ;;
       --pr) pr_url=$2; shift 2 ;;
+      --slack-thread) [ $# -ge 2 ] || die "--slack-thread requires a channel and timestamp"; slack_thread=$2; shift 2 ;;
       --review-skill) rskill=$2; rskill_flag=1; shift 2 ;;
       --pr-skill) [ $# -ge 2 ] || die "--pr-skill requires a skill name or none"; pskill=$2; pskill_flag=1; shift 2 ;;
       --report-skill) [ $# -ge 2 ] || die "--report-skill requires a skill name or none"; report_skill=$2; report_skill_flag=1; shift 2 ;;
       *) die "spawn: unknown option $1" ;;
     esac
   done
-  valid_id "$id" || die "usage: minion spawn <id> --kind ship|research|review --project <name> --task <text> [--summary <text>] [--pr <url>] [--review-skill <name>|none] [--pr-skill <name>|none] [--report-skill <name>|none] [--host h] [--agent a] [--model m] [--base b]  (id: lowercase letters, digits, dashes)"
+  valid_id "$id" || die "usage: minion spawn <id> --kind ship|research|review --project <name> --task <text> [--summary <text>] [--pr <url>] [--slack-thread <channel>:<thread_ts>] [--review-skill <name>|none] [--pr-skill <name>|none] [--report-skill <name>|none] [--host h] [--agent a] [--model m] [--base b]  (id: lowercase letters, digits, dashes)"
   [ "$id" = supervisor ] && die "'supervisor' is reserved"
   task_exists "$id" && die "task $id already exists"
   case "$kind" in ship|research|review) ;; *) die "--kind must be ship, research or review" ;; esac
@@ -165,8 +166,17 @@ cmd_spawn() {
     [ -n "$pr_url" ] || die "--kind review needs --pr <https://github.com/<owner>/<repo>/pull/<n>>"
     [ -z "$base" ] || die "--base does not apply to a review; it uses the PR's base branch"
     [ -n "$task" ] || task="Review this PR."
+    if [ -n "$slack_thread" ]; then
+      [ "$SLACK_ENABLED" = 1 ] || die "--slack-thread requires Slack to be enabled"
+      printf '%s' "$slack_thread" | LC_ALL=C grep -Eq '^[A-Z0-9]+:[0-9]+\.[0-9]+$' &&
+        [[ "$slack_thread" != *$'\n'* ]] || die "--slack-thread must be <channel>:<thread_ts>"
+    fi
+    if [ "$SLACK_ENABLED" = 1 ] && { [ -n "$slack_thread" ] || slack_review_dm_configured; }; then
+      review_report=1
+    fi
   else
     [ -z "$pr_url" ] || die "--pr is only for --kind review"
+    [ -z "$slack_thread" ] || die "--slack-thread is only for --kind review"
     [ "$rskill_flag" = 0 ] || die "--review-skill is only for --kind review"
   fi
   [ "$kind" = ship ] || [ "$pskill_flag" = 0 ] || die "--pr-skill is only for --kind ship"
@@ -336,6 +346,8 @@ EOF
     printf 'summary=%s\n' "$summary"
     # Never pr= for a review: that key is the task's own PR (lib/prs.sh).
     [ "$kind" = review ] && printf 'review_pr=%s\nreview_state=%s\nreview_head=%s\nreview_skill=%s\nreview_skill_from=%s\n' "$pr_url" "$st" "$head" "$skill" "$src"
+    [ "$review_report" = 1 ] && printf 'review_report=1\n'
+    [ -n "$slack_thread" ] && printf 'slack_channel=%s\nslack_ts=%s\n' "${slack_thread%%:*}" "${slack_thread#*:}"
     [ "$kind" = review ] && [ "$P_REVIEW_AUTO_APPROVE" = true ] && printf 'review_auto_approve=true\n'
     [ "$kind" = ship ] && printf 'pr_skill=%s\npr_skill_from=%s\n' "$skill" "$src"
     [ "$kind" = research ] && printf 'report_skill=%s\nreport_skill_from=%s\n' "$skill" "$src"
@@ -349,7 +361,16 @@ EOF
     export TPL_PR_URL=$pr_url TPL_PR_NUMBER=$pr_num TPL_PR_HEAD=$head TPL_PR_REPO=$pr_repo TPL_PR_STATE=$st
     if [ "$src" = builtin ]; then TPL_REVIEW_HOW=$(render_tpl "$MINION_ROOT/templates/review-how-builtin.md")
     else TPL_REVIEW_HOW=$(render_tpl "$MINION_ROOT/templates/review-how-skill.md"); fi
-    export TPL_REVIEW_HOW
+    if [ "$review_report" = 1 ]; then
+      TPL_REVIEW_OPTIONAL='kept in the private report'
+      TPL_REVIEW_ACTION='report_only'
+      TPL_REVIEW_POLICY=$(render_tpl "$MINION_ROOT/templates/review-result-report.md")
+    else
+      TPL_REVIEW_OPTIONAL='escalated'
+      TPL_REVIEW_ACTION='decide'
+      TPL_REVIEW_POLICY=$(render_tpl "$MINION_ROOT/templates/review-result-decision.md")
+    fi
+    export TPL_REVIEW_HOW TPL_REVIEW_OPTIONAL TPL_REVIEW_ACTION TPL_REVIEW_POLICY
   elif [ "$kind" = ship ]; then
     if [ "$src" = builtin ]; then
       TPL_PR_HOW='Use `gh pr create --draft`. Write a concise title and describe what changed, why, and how you verified it.'
