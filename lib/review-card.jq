@@ -1,6 +1,6 @@
 # A review's Slack card (Block Kit blocks), from the worker's findings.json.
 # Args: $id (task), $st (needs-decision|done), $seq (dm_seq), $pr (review_pr),
-# $open (whether a decision is unanswered),
+# $open (whether a decision is unanswered), $approval (watcher outcome),
 # $origin (mrkdwn: who asked or where it started; minion's own text).
 # Everything from findings.json is PR-derived and untrusted: it is escaped for
 # mrkdwn, and only github.com URLs become links.
@@ -32,6 +32,11 @@ def ref: ($pr | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\
          elif $st == "done" and ($open | not) then "No comments posted"
          else "Nothing posted yet" end))}}
   ]
++ (if $approval == "" then [] else
+    [(($approval | capture("^(?<label>.+) (?<url>https://github\\.com/[^\\s<>|]+)$")) // {label: $approval}) as $result
+      | {type: "context", elements: [{type: "mrkdwn", text:
+        (($result.label | esc) + (if $result.url then " · <\($result.url)|View approval>" else "" end))}]}]
+  end)
 + (if $asking then
     [{type: "divider"}, {type: "section", text: {type: "mrkdwn", text: "*Your call (\($ask | length))*"}}]
     + [$boxes[] | {type: "section", text: {type: "mrkdwn", text: (

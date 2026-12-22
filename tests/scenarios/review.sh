@@ -74,8 +74,10 @@ check "REVIEW_SKILL in config picks the skill when neither the project nor spawn
 RV rv5 --kind review --project rvp --pr $RVU/7 --review-skill none >/dev/null
 check "--review-skill none uses the built-in review even when REVIEW_SKILL names one" '[ "$(RVM rv5 review_skill_from)" = builtin ] && grep -q "Focus areas, in order" "$MINION_HOME/tasks/rv5/brief.md"'
 "$M" done rv5 --discard >/dev/null
-RV rv6 --kind review --project rvp --pr $RVU/8 --review-skill none >/dev/null
+"$M" project add rva https://github.com/acme/demo.git - - clone="$T/rvcheckout" review-auto-approve=true >/dev/null
+RV rv6 --kind review --project rva --pr $RVU/8 --review-skill none >/dev/null
 check "a merged PR can be reviewed at its head, and its brief allows posting on it" 'W=$MINION_HOME/host/worktrees/rv6; { [ "$(git -C "$W" rev-parse HEAD)" = "$PR8HEAD" ] || [ "$(git -C "$W" rev-parse HEAD~1)" = "$PR8HEAD" ]; } && [ "$(RVM rv6 review_state)" = MERGED ] && [ "$(RVM rv6 review_head)" = "$PR8HEAD" ] && grep -q "which was MERGED when this task started" "$MINION_HOME/tasks/rv6/brief.md" && grep -q "Post only if it is .OPEN. or .MERGED." "$MINION_HOME/tasks/rv6/brief.md"'
+check "project opt-in is recorded only for newly spawned reviews of opted-in projects" '[ "$(RVM rv6 review_auto_approve)" = true ] && [ -z "$(RVM rv1 review_auto_approve)" ]'
 "$M" done rv6 --discard >/dev/null
 wait_for 15 'idle rv1 needs-decision'
 LIB meta_set rv1 slack_channel DREV

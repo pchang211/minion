@@ -154,15 +154,16 @@ slack_dm_text() {  # <id> <state> <message>
 }
 
 # The task's findings.json (written by the worker next to report.md), if it is valid.
-slack_dm_findings() {  # <id>
+review_findings() {  # <id> [require-report]
   local raw
-  raw=$(host_run "$(meta_get "$1" host)" "$(meta_get "$1" task_dir)" <<'EOF' 2>/dev/null
-cat "$1/findings.json" 2>/dev/null
-exit 0
+  raw=$(host_run "$(meta_get "$1" host)" "$(meta_get "$1" task_dir)" "${2:-}" <<'EOF' 2>/dev/null
+[ "$2" != require-report ] || [ -s "$1/report.md" ] || exit 1
+cat "$1/findings.json"
 EOF
 ) || return 1
   [ -n "$raw" ] || return 1
-  printf '%s' "$raw" | jq -ce '
+  printf '%s' "$raw" | jq -ces '
+    select(length == 1) | .[0] |
     def one_of($xs): . as $v | any($xs[]; . == $v);
     select(type == "object" and (.risk | type) == "string" and (.findings | type) == "array"
       and ((.posted // []) | type) == "array"
@@ -174,10 +175,10 @@ EOF
 
 # The card (Block Kit blocks) for a review's needs-decision or done, from its
 # findings.json (lib/review-card.jq); prints nothing when there is none.
-slack_dm_card() {  # <id> <state>
-  local f req ch origin open=false
+slack_dm_card() {  # <id> <state> [refresh]
+  local f req ch origin approval= open=false
   case "$2" in needs-decision|done) ;; *) return 0 ;; esac
-  f=$(slack_dm_findings "$1") || return 0
+  f=$(review_findings "$1") || return 0
   req=$(meta_get "$1" requested_by); ch=$(meta_get "$1" slack_channel)
   if [ -n "$req" ]; then origin="requested by <@$req>${ch:+ in <#$ch>}"
   else
@@ -188,8 +189,16 @@ slack_dm_card() {  # <id> <state>
     esac
   fi
   review_decision_open "$1" && open=true
+  if [ "$2" = done ]; then
+    approval=$(meta_get "$1" review_approval)
+    # A refreshed card can describe a different commit from the initial result.
+    if [ "${3:-}" = refresh ] && [ -n "$approval" ] &&
+       ! jq -e --arg head "$(meta_get "$1" review_head)" '.head == $head' >/dev/null <<< "$f"; then
+      approval=''
+    fi
+  fi
   printf '%s' "$f" | jq -c --arg id "$1" --arg st "$2" --arg seq "$(meta_get "$1" dm_seq)" --argjson open "$open" \
-    --arg pr "$(meta_get "$1" review_pr)" --arg origin "$origin" -f "$MINION_ROOT/lib/review-card.jq" 2>/dev/null \
+    --arg approval "$approval" --arg pr "$(meta_get "$1" review_pr)" --arg origin "$origin" -f "$MINION_ROOT/lib/review-card.jq" 2>/dev/null \
     || log "could not render the Slack card for $1; its message is plain text"
 }
 
@@ -264,7 +273,7 @@ Now: $2" || warn "could not update the Slack DM for $1"
 # Refresh the existing finished card in place from the latest findings.
 slack_dm_refresh() {  # <id>
   local blocks=''
-  if [ -n "$(meta_get "$1" dm_card_ts)" ]; then blocks=$(slack_dm_card "$1" done); fi
+  if [ -n "$(meta_get "$1" dm_card_ts)" ]; then blocks=$(slack_dm_card "$1" done refresh); fi
   slack_dm_now "$1" done "$blocks"
 }
 

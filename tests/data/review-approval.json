@@ -1,0 +1,50 @@
+{
+  "data": {
+    "viewer": {"login": "review-owner"},
+    "repository": {
+      "id": "fixture-repository",
+      "pullRequest": {
+        "state": "OPEN",
+        "isDraft": false,
+        "viewerDidAuthor": false,
+        "headRefOid": "0123456789012345678901234567890123456789",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "baseRef": {
+          "branchProtectionRule": {
+            "requiresStatusChecks": true,
+            "requiredStatusCheckContexts": ["build"],
+            "requiredStatusChecks": [{"context": "build", "app": {"databaseId": 7}}]
+          },
+          "refUpdateRule": {"requiredStatusCheckContexts": ["build"]},
+          "rules": {
+            "pageInfo": {"hasNextPage": false},
+            "nodes": [{
+              "type": "REQUIRED_STATUS_CHECKS",
+              "parameters": {
+                "requiredStatusChecks": [{"context": "lint", "integrationId": null}]
+              }
+            }]
+          }
+        },
+        "reviewThreads": {
+          "pageInfo": {"hasNextPage": false},
+          "nodes": [{"isResolved": true}]
+        },
+        "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+        "reviews": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+        "statusCheckRollup": {
+          "commit": {"oid": "0123456789012345678901234567890123456789"},
+          "contexts": {
+            "pageInfo": {"hasNextPage": false},
+            "nodes": [
+              {"__typename": "CheckRun", "name": "build", "status": "COMPLETED",
+               "conclusion": "SUCCESS", "isRequired": true, "checkSuite": {"app": {"databaseId": 7}}},
+              {"__typename": "StatusContext", "context": "lint", "state": "SUCCESS", "isRequired": true},
+              {"__typename": "StatusContext", "context": "optional", "state": "FAILURE", "isRequired": false}
+            ]
+          }
+        }
+      }
+    }
+  }
+}

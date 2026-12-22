@@ -14,15 +14,15 @@ render_tpl() {  # <file>
   }' "$1"
 }
 
-# ---- projects.conf: <name> <url> [host|-] [base|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..] [report-skill=..] ----
+# ---- projects.conf: <name> <url> [host|-] [base|-] [agent=..] [model=..] [clone=..] [review=..] [pr-skill=..] [report-skill=..] [review-auto-approve=..] ----
 # clone=<path>: an existing checkout on the host to add worktrees from, instead of
 # minion's own clone in <host root>/projects/<name>. "~/" means the host's home.
 # review=<skill>: the review skill for review tasks (none = the built-in review).
 # pr-skill=<skill>: the PR-writing skill for ship tasks (none = built-in).
 # report-skill=<skill>: the report-writing skill for research tasks (none = built-in).
-project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P_REVIEW P_PR_SKILL P_REPORT_SKILL
+project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P_REVIEW P_PR_SKILL P_REPORT_SKILL P_REVIEW_AUTO_APPROVE
   local line tok n=0
-  P_URL='' P_HOST='' P_BASE='' P_AGENT='' P_MODEL='' P_CLONE='' P_REVIEW='' P_PR_SKILL='' P_REPORT_SKILL=''
+  P_URL='' P_HOST='' P_BASE='' P_AGENT='' P_MODEL='' P_CLONE='' P_REVIEW='' P_PR_SKILL='' P_REPORT_SKILL='' P_REVIEW_AUTO_APPROVE=false
   line=$(conf_lookup "$MINION_HOME/projects.conf" "$1") || return 1
   for tok in $line; do
     case "$tok" in
@@ -32,6 +32,7 @@ project_load() {  # <name> -> sets P_URL P_HOST P_BASE P_AGENT P_MODEL P_CLONE P
       review=*) P_REVIEW=${tok#review=} ;;
       pr-skill=*) P_PR_SKILL=${tok#pr-skill=} ;;
       report-skill=*) P_REPORT_SKILL=${tok#report-skill=} ;;
+      review-auto-approve=*) P_REVIEW_AUTO_APPROVE=${tok#review-auto-approve=} ;;
       *) n=$((n + 1)); [ "$tok" = - ] && continue
          case $n in 1) P_URL=$tok ;; 2) P_HOST=$tok ;; 3) P_BASE=$tok ;; esac ;;
     esac
@@ -335,6 +336,7 @@ EOF
     printf 'summary=%s\n' "$summary"
     # Never pr= for a review: that key is the task's own PR (lib/prs.sh).
     [ "$kind" = review ] && printf 'review_pr=%s\nreview_state=%s\nreview_head=%s\nreview_skill=%s\nreview_skill_from=%s\n' "$pr_url" "$st" "$head" "$skill" "$src"
+    [ "$kind" = review ] && [ "$P_REVIEW_AUTO_APPROVE" = true ] && printf 'review_auto_approve=true\n'
     [ "$kind" = ship ] && printf 'pr_skill=%s\npr_skill_from=%s\n' "$skill" "$src"
     [ "$kind" = research ] && printf 'report_skill=%s\nreport_skill_from=%s\n' "$skill" "$src"
     printf 'created=%s\nstate=starting\nspawn_pid=%s\nstatus_off=0\nrings=0\n' "$(now)" "$$"

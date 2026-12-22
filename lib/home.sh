@@ -121,6 +121,7 @@ home_export() {  # <out file> <target host name or "">
   for f in supervisor.uuid slack.dm slack.flagged; do
     [ -f "$STATE_DIR/$f" ] && cp -p "$STATE_DIR/$f" "$b/home/state/$f"
   done
+  [ ! -d "$STATE_DIR/review-approvals" ] || cp -R "$STATE_DIR/review-approvals" "$b/home/state/"
   uuid=$(cat "$STATE_DIR/supervisor.uuid" 2>/dev/null)
   if [ "$SUPERVISOR_AGENT" = claude ] && [ -n "$uuid" ]; then
     src=$(claude_transcript "$SUP_DIR" "$uuid")

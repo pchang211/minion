@@ -179,6 +179,20 @@ Ask the supervisor to review a PR, open or already merged ("review org/app#123, 
 
 The worker reviews the way a review skill says: a skill folder with a `SKILL.md`. minion has no default skill: choose one with `REVIEW_SKILL` in config, per project with `review=<skill>` (e.g. `minion project add api git@github.com:org/api.git - - review=my-review`), or per task with `spawn --review-skill <name>`; with none chosen (or `none`), the worker uses the built-in review. minion looks for it on the worker's host in `~/.claude/skills`, then `~/.agents/skills`, then the repo's `.claude/skills` on the PR's base branch. A Coder host needs the skill in one of those places; otherwise the review falls back to the built-in one, with a warning.
 
+### Automatic GitHub approvals (optional)
+
+Add `review-auto-approve=true` to the project's line in `~/.minion/projects.conf`, or pass it to `minion project add`. The default is off. Minion checks the opt-in when the task starts and when it finishes. The opt-in covers project reviews started from enabled Slack review channels too. Setting it to `false` turns off future submissions.
+
+Minion's watcher evaluates the first completed full review. Incremental re-reviews and reviews that needed a user decision stay manual. A review report must exist, and the structured findings must name the PR and the full commit SHA Minion checked out, give a risk of `LOW`, and contain no HIGH or MEDIUM findings, including ones skipped because someone else raised them. Findings marked for a decision or posted as review comments also block approval.
+
+GitHub must report an open, non-draft PR at the same SHA, authored by someone other than the watcher's GitHub user. Minion blocks on any outstanding change request or unresolved inline review thread, including outdated threads. A nonempty comment-only review summary also blocks approval because GitHub gives that summary no resolution state. Significant concerns in the wider PR conversation count when recorded in the structured findings.
+
+Minion requires at least one configured required status check and verifies every required check from classic branch protection and active branch rulesets against successful results on the reviewed commit, including the configured GitHub App where applicable. Missing, pending, failing, skipped and unverifiable checks block approval. Required workflow rules that Minion cannot verify, incomplete API results and missing access also block approval. The watcher checks once at review completion, so a PR whose checks are still running can be approved manually or reviewed in a new full-review task after they pass.
+
+The watcher uses `python3`, `jq`, and its own authenticated `gh` session on github.com. The GitHub user needs access to read the PR, conversations, checks, commit statuses, branch protection and rulesets, and permission to submit reviews. For a fine-grained user token, grant access to the repository with Pull requests write and read access to Contents, Checks and Commit statuses. The account and token also need visibility into the base branch's classic protection and active rulesets. GitHub may impose additional organization restrictions. See [GitHub's review API permissions](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request).
+
+The approval identifies Minion as an agent acting on behalf of that GitHub user. Minion reads the live head immediately before submission and sends the reviewed SHA as the approval's commit. GitHub controls whether older approvals count after later pushes through the repository's review rules. Minion makes at most one submission attempt per PR and commit in a Minion home, including after a timeout. If GitHub's response is unclear, check the PR before approving manually. The outcome and any approval link appear in the existing review Slack DM when enabled. Shared threads keep their existing message approval flow, and merging still requires explicit manual approval.
+
 ## Slack (optional)
 
 1. Create an app at <https://api.slack.com/apps> → *From a manifest* → paste [slack/manifest.json](slack/manifest.json). Install it.

@@ -219,6 +219,88 @@ check "the review brief uses self-contained answers before or after a result and
     grep -F "answer: <the answer>" | grep -F "brief quote or restatement" |
     grep -F "self-contained" | grep -qF "Leave the earlier result and any pending decisions as they are" &&
   ! grep -q "put the answer itself in your .done:" "$B"'
+# Automatic GitHub approval runs in the watcher and uses the same private result delivery.
+APPROVAL_HEAD=0123456789012345678901234567890123456789
+APPROVAL_PR=https://github.com/example/demo/pull/5
+export APPROVAL_FIXTURE="$ROOT/tests/data/review-approval.json" APPROVAL_LOG="$T/approval.log"
+mkdir -p "$T/ghbin"
+cat > "$T/ghbin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "api --hostname github.com graphql "*)
+    echo read >> "$APPROVAL_LOG"
+    cat "$APPROVAL_FIXTURE" ;;
+  "api --hostname github.com repos/example/demo/pulls/5/reviews --method POST --input -")
+    payload=$(cat)
+    printf '%s\n' "$payload" >> "$APPROVAL_LOG"
+    jq -c '{state: "APPROVED", commit_id, html_url: "https://github.com/example/demo/pull/5#pullrequestreview-42"}' <<< "$payload" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$T/ghbin/gh"
+"$M" project add eligible https://github.com/example/demo.git - - review-auto-approve=true >/dev/null
+"$M" project add ineligible https://github.com/example/demo.git - - review-auto-approve=false >/dev/null
+AAMETA() {  # <id> <project> <task opt-in flag>
+  RDMETA "$1" "project=$2
+review_auto_approve=$3
+review_head=$APPROVAL_HEAD
+slack_channel=CREV
+slack_ts=8.1
+slack_dm_ts=60.9
+"
+  echo "Completed review" > "$T/rdtask/$1/report.md"
+  jq -n --arg pr "$APPROVAL_PR" --arg h "$APPROVAL_HEAD" \
+    '{pr: $pr, head: $h, risk: "LOW", findings: [], posted: []}' > "$T/rdtask/$1/findings.json"
+}
+AAMETA aa-off eligible false
+AAMETA aa-revoked ineligible true
+AAMETA aa-legacy eligible true
+jq '.head = "0123456"' "$T/rdtask/aa-legacy/findings.json" > "$T/aaf" && mv "$T/aaf" "$T/rdtask/aa-legacy/findings.json"
+AAMETA aa-blocker eligible true
+jq '.findings = [{n: 1, sev: "MEDIUM", action: "already_raised", raised_by: "dev"}]' \
+  "$T/rdtask/aa-blocker/findings.json" > "$T/aaf" && mv "$T/aaf" "$T/rdtask/aa-blocker/findings.json"
+AAMETA aa-decision eligible true
+AAMETA aa-unnumbered eligible true
+AAMETA aa-unfinished eligible true
+rm "$T/rdtask/aa-unfinished/report.md"
+AAMETA aa-superseded eligible true
+AAMETA aa-risk eligible true
+jq '.risk = "MEDIUM"' "$T/rdtask/aa-risk/findings.json" > "$T/aaf" && mv "$T/aaf" "$T/rdtask/aa-risk/findings.json"
+: > "$T/card.slack"
+CARDLIB 'for id in aa-off aa-revoked aa-legacy aa-blocker aa-unfinished aa-risk; do handle_status_line "$id" "1 done: review complete"; done
+         handle_status_line aa-superseded "1 done: review complete" 0
+         handle_status_line aa-decision "1 needs-decision: review of PR: user decision pending"
+         handle_status_line aa-decision "2 done: early completion"
+         handle_status_line aa-unnumbered "1 needs-decision: a user decision is pending"
+         handle_status_line aa-unnumbered "2 working: review resumed"
+         handle_status_line aa-unnumbered "3 done: review complete"'
+check "off, revoked, unverified, higher-risk and blocked reviews never reach GitHub" '
+  [ ! -e "$APPROVAL_LOG" ] &&
+  [ -z "$(RDM aa-off review_approval)" ] &&
+  RDM aa-revoked review_approval | grep -q "no longer opted in" &&
+  RDM aa-legacy review_approval | grep -q "findings could not be verified" &&
+  RDM aa-blocker review_approval | grep -q "blocking findings" &&
+  RDM aa-unfinished review_approval | grep -q "findings could not be verified" &&
+  RDM aa-superseded review_approval | grep -q "newer review update" &&
+  RDM aa-risk review_approval | grep -q "review risk was above LOW" &&
+  RDM aa-unnumbered review_approval | grep -q "needed a user decision" &&
+  [ -z "$(RDM aa-decision review_done)" ]'
+CARDLIB 'meta_set aa-decision decided_1 "cli|2|10:00|post: none"; handle_status_line aa-decision "3 done: nothing more posted"'
+check "answering an escalation still keeps approval manual" '
+  RDM aa-decision review_approval | grep -q "needed a user decision" && [ ! -e "$APPROVAL_LOG" ]'
+AAMETA aa-ok eligible true
+: > "$T/card.slack"
+CARDLIB 'handle_status_line aa-ok "1 done: review complete"'
+check "an eligible review posts one attributed, commit-bound approval and links it only in the review DM" '
+  [ "$(grep -c ^read$ "$APPROVAL_LOG")" = 1 ] &&
+  tail -n 1 "$APPROVAL_LOG" | jq -e --arg h "$APPROVAL_HEAD" \
+    ".event == \"APPROVE\" and .commit_id == \$h and (.body | contains(\"on behalf of review-owner\"))" >/dev/null &&
+  grep -q "^post|DOWN|60.9|.*GitHub approval submitted" "$T/card.slack" &&
+  ! grep -q "^post|CREV|" "$T/card.slack" &&
+  grep -Fq "<$APPROVAL_PR#pullrequestreview-42|View approval>" "$T/card.slack"'
+CARDLIB 'handle_status_line aa-ok "1 done: review complete"'
+check "a repeated completion does not submit an approval again" '[ "$(wc -l < "$APPROVAL_LOG" | tr -d " ")" = 2 ]'
+
 # A quiet review's result line: proposed in the DM with buttons, posted to the shared thread once
 LINELIB() { DM="$T/line.slack" LIB eval "SLACK_ENABLED=1; SLACK_BOT_TOKEN=x; slack_post() { n=\$(( \$(cat \"\$DM\" 2>/dev/null | wc -l) + 1 )); printf 'post|%s|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" \"\${4:-}\" >> \"\$DM\"; echo 70.\$n; }; slack_update() { printf 'update|%s|%s|%s\n' \"\$1\" \"\$2\" \"\$3\" >> \"\$DM\"; }; $1"; }
 RDMETA rdl 'slack_channel=CREV
