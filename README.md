@@ -134,6 +134,7 @@ In `~/.minion/config`:
 - `SUP_QUIET_SECS=15`: the supervisor's doorbell (a line typed into its pane) waits until you have not typed in its session for this long, so it never lands in a half-written message; the watcher rings as soon as you pause.
 - `PRUNE_DAYS=14`: `minion prune` deletes the records of tasks cleaned up at least this long ago (`--older-than <days>` overrides).
 - `PR_SKILL=` selects a [PR-writing skill](#writing-prs) for ship tasks. Leave it empty or set it to `none` for the built-in draft PR workflow.
+- `REPORT_SKILL=` selects a [report-writing skill](#writing-research-reports) for research tasks. Leave it empty or set it to `none` for the built-in workflow.
 - `REVIEW_SKILL=`: the skill review tasks follow (see "Reviewing PRs"), e.g. `REVIEW_SKILL=review-pr`; empty (the default) or `none` for the built-in review.
 - `WORKER_MODE=headless`: workers run one non-interactive turn per message (`claude -p` / `codex exec`), shown live in their tmux session; `minion take <id>` switches one to an interactive session. `interactive` gives every worker a live TUI instead (per task: `spawn --mode`).
 - `WEB_BASE_URL=` sets the browser address for the TUI's web sign-in and report links. Leave it empty to use `http://127.0.0.1:<WEB_PORT>` (port 8787 by default). Use an HTTP or HTTPS base without credentials, query parameters or a fragment. This setting is independent of the web server's listening port.
@@ -157,6 +158,20 @@ Use `none` at any level to select the built-in workflow. The worker follows the 
 A skill is a folder named with lowercase letters, digits, and hyphens, with a `SKILL.md` and any resources it uses. On the worker's host, minion checks `~/.claude/skills`, then `~/.agents/skills`, then the project's `.claude/skills` on the fetched base branch, and copies the selected folder into the task directory. For a Coder worker, install the folder on that workspace or commit it to the project's base branch. The example works from the Minion project's base branch once it is there. For other projects, copy the example folder into one of the worker's skill directories or check it into the project's base branch. Keep a checked-in skill and its resources free of symlinks.
 
 If an explicit `--pr-skill` can't be found, spawn fails. If a project or config default can't be found, spawn warns and uses the built-in workflow.
+
+## Writing research reports
+
+In both the Markdown download and the HTML page, research reports open with a **Summary** right after the title. One to three short sentences or bullets give the answer, the strongest supporting fact where helpful, and the next step if any. The body keeps the main findings concise and puts optional reproduction steps, logs, and detailed evidence below them.
+
+To customize report writing, choose a skill in this order:
+
+1. For one research task, pass `--report-skill my-report` to `minion spawn <id> --kind research ...`.
+2. For a project, pass `report-skill=my-report` to `minion project add` or add it to the project's line in `~/.minion/projects.conf`.
+3. For the default across projects, set `REPORT_SKILL=my-report` in `~/.minion/config`.
+
+Use `none` at any level to select the built-in workflow. A skill only guides writing the report. Both workflows require the same content in Markdown and self-contained HTML and a one-line completion status.
+
+Minion looks for the skill folder with its `SKILL.md` on the worker host in `~/.claude/skills`, then `~/.agents/skills`, then in the project's `.claude/skills` on the fetched base branch. Keep repository skills and their resources free of symlinks. Spawn refuses a missing skill named with `--report-skill`. A missing project or config default produces a warning and uses the built-in workflow.
 
 ## Reviewing PRs
 
