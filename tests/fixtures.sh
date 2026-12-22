@@ -32,7 +32,7 @@ turn_finished() {  # <id> <turn number>
 
 LIB() {  # run minion's own functions, with the stand-in gh and PR checks due now
   PATH="$T/ghbin:$PATH" MINION_HOME="$MINION_HOME" MINION_ROOT="$ROOT" bash -c '
-    for f in common host agent inbox prs task watch prune slack; do . "$MINION_ROOT/lib/$f.sh"; done
+    for f in common host agent inbox prs task review-approval watch prune slack; do . "$MINION_ROOT/lib/$f.sh"; done
     minion_load_config; BABYSIT_SECS=0; "$@"' _ "$@"
 }
 

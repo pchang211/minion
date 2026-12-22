@@ -131,8 +131,8 @@ parse_status_line() {  # <line> -> STATUS_STATE and STATUS_MESSAGE, or return 1
   case "$STATUS_STATE" in working|paused|needs-decision|blocked|pr|ready|done|failed|answer) ;; *) STATUS_STATE=note ;; esac
 }
 
-handle_status_line() {  # <id> <line>
-  local id=$1 st msg kind previous followup=0 STATUS_STATE STATUS_MESSAGE
+handle_status_line() {  # <id> <line> [latest status 0|1]
+  local id=$1 st msg kind previous approval followup=0 STATUS_STATE STATUS_MESSAGE
   parse_status_line "$2" || return 0
   st=$STATUS_STATE; msg=$STATUS_MESSAGE; kind=$(meta_get "$id" kind)
   if [ "$kind" = review ]; then
@@ -153,7 +153,14 @@ handle_status_line() {  # <id> <line>
               followup=1
             else
               [ "$previous" != done ] || followup=1
-              [ "$st" != done ] || meta_set "$id" review_done 1
+              if [ "$st" = done ]; then
+                approval=$(review_auto_approval "$id" "${3:-1}")
+                if [ -n "$approval" ]; then
+                  meta_set "$id" review_approval "$approval"
+                  msg="${msg%.}. $approval"
+                fi
+                meta_set "$id" review_done 1
+              fi
             fi
             ;;
         esac
@@ -168,6 +175,9 @@ handle_status_line() {  # <id> <line>
   if [ "$kind" = ship ]; then case "$st" in pr|ready) record_pr "$id" "$msg" ;; esac; fi
   # Each question a review asks is numbered, so minion decide takes one answer per question.
   if [ "$st" = needs-decision ] && [ "$kind" = review ]; then
+    if [ "$(meta_get "$id" review_auto_approve)" = true ]; then
+      meta_set "$id" review_decision_seen 1
+    fi
     case "$msg" in "review of "*) local seq; seq=$(meta_get "$id" dm_seq); meta_set "$id" dm_seq $(( ${seq:-0} + 1 )) ;; esac
   fi
   [ "$st" = working ] && return 0
@@ -175,7 +185,7 @@ handle_status_line() {  # <id> <line>
 }
 
 watch_task() {  # <id>
-  local id=$1 out header body alive hash unacked size off t rings last
+  local id=$1 out header body alive hash unacked size off t rings last line remaining latest
   task_start_in_progress "$id" && return 0
   out=$(poll_task_remote "$id") || { log "poll failed for $id"; return 0; }
   header=$(printf '%s\n' "$out" | sed '/^---$/q')
@@ -200,8 +210,15 @@ watch_task() {  # <id>
     fi
     printf '%s\n' "$body" >> "$TASKS_DIR/$id/status"
     meta_set "$id" status_off "$size"
+    remaining=$body
     while IFS= read -r line; do
-      [ -n "$line" ] && handle_status_line "$id" "$line"
+      # A superseded result may no longer match the task's findings.json.
+      latest=0
+      case "$remaining" in
+        *$'\n'*) remaining=${remaining#*$'\n'} ;;
+        *) latest=1 ;;
+      esac
+      [ -z "$line" ] || handle_status_line "$id" "$line" "$latest"
     done <<EOF
 $body
 EOF

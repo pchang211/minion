@@ -59,7 +59,8 @@ export SMOKE_RUNNER=1
 echo "--- unit ---"
 if [ -n "${SMOKE_TIMING:-}" ]; then unit_start=$(now_ms); fi
 if ! MINION_HOME="$logs/unit-home" bash "$DIR/unit/rules.sh" ||
-   ! MINION_HOME="$logs/unit-home" python3 -IB "$DIR/unit/ui.py"; then
+   ! MINION_HOME="$logs/unit-home" python3 -IB "$DIR/unit/ui.py" ||
+   ! python3 -IB "$DIR/unit/review-approval.py"; then
   echo "unit tests failed"
   exit 1
 fi

@@ -12,7 +12,7 @@ MINION_ROOT=$(cd "$(dirname "$self")/.." 2>/dev/null && pwd)
 unset self link
 export MINION_ROOT
 
-for f in common host agent inbox prs task watch prune doctor slack home; do
+for f in common host agent inbox prs task review-approval watch prune doctor slack home; do
   # shellcheck disable=SC1090
   . "$MINION_ROOT/lib/$f.sh"
 done
@@ -25,10 +25,11 @@ minion - a supervisor agent that delegates software work to workers
 
 Setup
   minion init                         create MINION_HOME (default ~/.minion)
-  minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>|none] [pr-skill=<skill>|none] [report-skill=<skill>|none]
+  minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>|none] [pr-skill=<skill>|none] [report-skill=<skill>|none] [review-auto-approve=true|false]
                                       clone=: add worktrees from an existing checkout on the host (e.g. clone=~/app)
                                       review=: the review skill for review tasks (default REVIEW_SKILL; none = built-in)
                                       pr-skill=: the PR-writing skill for ship tasks (default PR_SKILL; none = built-in)
+                                      review-auto-approve=: opt in to automatic GitHub approval for eligible reviews (default false)
                                       report-skill=: the report-writing skill for research tasks (default REPORT_SKILL; none = built-in)
   minion project remove <name>        (refuses while an unfinished task uses it)
   minion host add <name> coder:<workspace>
@@ -152,7 +153,7 @@ WEB_PORT=8787                # served on 127.0.0.1 only
 WEB_BASE_URL=                # browser base for TUI web links; empty = http://127.0.0.1:$WEB_PORT
 EOF
   [ -f "$MINION_HOME/secrets" ] || { printf '# SLACK_BOT_TOKEN=xoxb-...\n# SLACK_APP_TOKEN=xapp-...\n' > "$MINION_HOME/secrets"; chmod 600 "$MINION_HOME/secrets"; }
-  [ -f "$MINION_HOME/projects.conf" ] || printf '# <name> <git url> [default host|-] [base branch|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>] [pr-skill=<skill>] [report-skill=<skill>]\n' > "$MINION_HOME/projects.conf"
+  [ -f "$MINION_HOME/projects.conf" ] || printf '# <name> <git url> [default host|-] [base branch|-] [agent=claude|codex] [model=<m>] [clone=<path>] [review=<skill>] [pr-skill=<skill>] [report-skill=<skill>] [review-auto-approve=true|false]\n' > "$MINION_HOME/projects.conf"
   [ -f "$MINION_HOME/hosts.conf" ] || printf '# <name> coder:<workspace>   ("local" is built in)\n' > "$MINION_HOME/hosts.conf"
   # The supervisor works in $SUP_DIR, not MINION_HOME: local worktrees live under
   # MINION_HOME/host, and agents load instruction files from parent folders.
@@ -167,7 +168,7 @@ EOF
 home_tilde() { case "$1" in "$HOME") echo "~" ;; "$HOME"/*) echo "~/${1#"$HOME"/}" ;; *) echo "$1" ;; esac; }
 
 cmd_project() {
-  local usage="usage: minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<name>] [clone=<existing checkout>] [review=<skill>|none] [pr-skill=<skill>|none] [report-skill=<skill>|none]"
+  local usage="usage: minion project add <name> <git-url> [host|-] [base|-] [agent=claude|codex] [model=<name>] [clone=<existing checkout>] [review=<skill>|none] [pr-skill=<skill>|none] [report-skill=<skill>|none] [review-auto-approve=true|false]"
   [ "${1:-}" = remove ] && { shift; cmd_project_remove "$@"; return; }
   [ "${1:-}" = add ] || die "$usage | minion project remove <name>"
   valid_id "${2:-}" && [ -n "${3:-}" ] || die "$usage"
@@ -182,6 +183,7 @@ cmd_project() {
       review=?*) [ "${tok#review=}" = none ] || valid_skill_name "${tok#review=}" || die "bad review skill name ${tok#review=}"; opts="$opts $tok" ;;
       pr-skill=?*) valid_skill_name "${tok#pr-skill=}" || die "bad PR-writing skill name ${tok#pr-skill=}"; opts="$opts $tok" ;;
       report-skill=?*) valid_skill_name "${tok#report-skill=}" || die "bad report-writing skill name ${tok#report-skill=}"; opts="$opts $tok" ;;
+      review-auto-approve=true|review-auto-approve=false) opts="$opts $tok" ;;
       *=*) die "unknown project option $tok" ;;
       *) pos="$pos $tok" ;;
     esac
