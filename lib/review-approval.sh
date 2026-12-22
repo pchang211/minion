@@ -34,8 +34,13 @@ review_auto_approval() {  # <id> <latest status 0|1>
     echo "GitHub approval skipped because the review risk was above LOW"
     return
   fi
-  if ! jq -e 'all(.findings[]; (.sev == "LOW" or .sev == "NIT")
-      and (.action == "already_raised" or .action == "skipped"))
+  # A private finding can still block approval. Legacy reports predate the flag.
+  if ! jq -e --arg report "$(meta_get "$id" review_report)" '
+      all(.findings[];
+        (.sev == "LOW" or .sev == "NIT")
+        and (.blocking == false or ($report != "1" and (has("blocking") | not)))
+        and (.action == "already_raised" or
+             (if $report == "1" then .action == "report_only" else .action == "skipped" end)))
       and (.posted | length) == 0' >/dev/null <<< "$findings"; then
     echo "GitHub approval skipped because the review has blocking findings or a decision"
     return

@@ -63,8 +63,9 @@ Supervisor commands
   minion inbox                        print and acknowledge new supervisor messages
   minion spawn <id> --kind ship|research|review --project <p> --task <text>|--task-file <f>
                [--host <h>] [--agent claude|codex] [--model <m>] [--mode headless|interactive] [--base <branch>]
-               [--summary <text>] [--pr <url>] [--review-skill <name>|none] [--pr-skill <name>|none] [--report-skill <name>|none]
+               [--summary <text>] [--pr <url>] [--slack-thread <channel>:<thread_ts>] [--review-skill <name>|none] [--pr-skill <name>|none] [--report-skill <name>|none]
                                       review: reviews an open or merged GitHub PR (--pr; --task is optional)
+                                      --slack-thread binds a review to an existing Slack thread at spawn
                                       --summary: 2-3 sentences the UIs show, set once (default: the
                                       start of the task text)
   minion status [<id>|supervisor|--json [--cached] [--all]]
